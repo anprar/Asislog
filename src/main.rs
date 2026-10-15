@@ -190,6 +190,10 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
+        if args[0] == "grep" {
+            say(if is_id { asislog::cli::GREP_USAGE_ID } else { asislog::cli::GREP_USAGE_EN });
+            return Ok(());
+        }
         if is_id {
             say(&format!(
                 "AsisLog {} - penampil log portabel untuk file sangat besar",
@@ -198,7 +202,9 @@ fn main() -> eframe::Result<()> {
             say("");
             say("Penggunaan:");
             say("  asislog [FILE]...                  buka file log langsung sebagai tab");
-            say("  asislog grep [-n] [-c] <POLA> <F>  cari pola dalam file log (exit 0/1)");
+            say("  ... | asislog -                    buka teks dari pipe (stdin) di GUI");
+            say("  asislog grep [OPSI] <POLA> [F]...  cari baris (regex -E, -i, -v, -C, -r, stdin)");
+            say("  asislog grep --help                daftar opsi grep");
             say("  asislog count <FILE>               hitung total baris dan ukuran file instan");
             say("  asislog --version                  tampilkan versi lalu keluar");
             say("  asislog --help                     tampilkan bantuan ini lalu keluar");
@@ -211,7 +217,9 @@ fn main() -> eframe::Result<()> {
             say("");
             say("Usage:");
             say("  asislog [FILE]...                  open log files directly as tabs");
-            say("  asislog grep [-n] [-c] <PAT> <F>   search pattern in log file (exit 0/1)");
+            say("  ... | asislog -                    open piped text (stdin) in the GUI");
+            say("  asislog grep [OPTS] <PAT> [F]...   line search (regex -E, -i, -v, -C, -r, stdin)");
+            say("  asislog grep --help                list grep options");
             say("  asislog count <FILE>               instantly count lines and file size");
             say("  asislog --version                  print version and exit");
             say("  asislog --help                     print this help and exit");
@@ -300,120 +308,51 @@ fn main() -> eframe::Result<()> {
     }
 
     if !args.is_empty() && args[0] == "grep" {
-        let mut show_line_num = false;
-        let mut count_only = false;
-        let mut pattern: Option<&str> = None;
-        let mut file_path: Option<&str> = None;
-        for a in args.iter().skip(1) {
-            if a == "-n" {
-                show_line_num = true;
-            } else if a == "-c" || a == "--count" {
-                count_only = true;
-            } else if pattern.is_none() {
-                pattern = Some(a.as_str());
-            } else if file_path.is_none() {
-                file_path = Some(a.as_str());
-            }
-        }
-        let (pattern, file_path) = match (pattern, file_path) {
-            (Some(p), Some(f)) => (p, f),
-            _ => {
-                say(if is_id { "Penggunaan: asislog grep [-n] [-c] <POLA> <FILE>" } else { "Usage: asislog grep [-n] [-c] <PATTERN> <FILE>" });
-                std::process::exit(2);
-            }
-        };
-        let path = std::path::Path::new(file_path);
-        let md = match std::fs::metadata(path) {
-            Ok(m) => m,
+        // ripgrep-style CLI (src/cli.rs): literal default, -E regex, -i, -w,
+        // -v, -n, -c, -l, -A/-B/-C, -m, -r, multiple files, stdin.
+        let opts = match asislog::cli::parse_grep_args(&args[1..]) {
+            Ok(o) => o,
             Err(e) => {
-                if is_id {
-                    say(&format!("Gagal membuka file '{}': {}", path.display(), e));
-                } else {
-                    say(&format!("Failed to open file '{}': {}", path.display(), e));
-                }
+                say(&e);
+                say(if is_id { asislog::cli::GREP_USAGE_ID } else { asislog::cli::GREP_USAGE_EN });
                 std::process::exit(2);
             }
         };
-        if !md.is_file() {
-            if is_id {
-                say(&format!("Bukan file: '{}'", path.display()));
-            } else {
-                say(&format!("Not a file: '{}'", path.display()));
-            }
-            std::process::exit(2);
-        }
-        if md.len() == 0 {
-            if count_only {
-                say("0");
-            }
-            std::process::exit(1);
-        }
-        let m = match asislog::engine::mmap::open_mmap(path) {
-            Ok(m) => m,
-            Err(e) => {
-                if is_id {
-                    say(&format!("Gagal memetakan file '{}': {}", path.display(), e));
-                } else {
-                    say(&format!("Failed to map file '{}': {}", path.display(), e));
-                }
-                std::process::exit(2);
-            }
-        };
-        // Binary guard (same rule as `count`): line-oriented grep over a
-        // database blob reports nonsense line numbers — refuse honestly.
+        let stdout = std::io::stdout();
+        let mut out = std::io::BufWriter::with_capacity(256 * 1024, stdout.lock());
+        let mut err = std::io::stderr();
+        let mut stdin = std::io::stdin();
+        let code = asislog::cli::run_grep(&opts, &mut out, &mut err, &mut stdin, is_id);
         {
-            let head_len = m.len().min(8 * 1024);
-            if asislog::engine::decode::is_binary_sample(&m[..head_len]) {
-                let nul = asislog::engine::decode::count_nul_head(&m[..head_len]);
-                if is_id {
-                    say(&format!(
-                        "File biner terdeteksi ('{}'): {} NUL di 8 KB pertama. Pencarian baris tak valid — gunakan Hex Peek di GUI.",
-                        path.display(),
-                        nul
-                    ));
-                } else {
-                    say(&format!(
-                        "Binary file detected ('{}'): {} NULs in first 8 KB. Line search invalid — use Hex Peek in the GUI.",
-                        path.display(),
-                        nul
-                    ));
-                }
-                std::process::exit(2);
-            }
+            use std::io::Write as _;
+            let _ = out.flush();
         }
-        let head_len = (m.len()).min(64 * 1024);
-        let (enc, bom_len) = asislog::engine::decode::detect_encoding(&m[..head_len]);
-
-        // Parallel literal scan (rayon, line-aligned chunks): same match
-        // semantics as the old single-threaded loop (per-line, \r-aware).
-        // Count-only mode stores nothing (15M matches = 0 bytes, not a
-        // 350 MB side table).
-        if count_only {
-            let n = asislog::engine::search::grep_count(&m, pattern.as_bytes(), bom_len);
-            say(&format!("{}", n));
-            if n > 0 {
-                std::process::exit(0);
-            } else {
-                std::process::exit(1);
-            }
-        }
-        let hits = asislog::engine::search::grep_collect(&m, pattern.as_bytes(), bom_len);
-        let match_count = hits.len() as u64;
-        for (line_no, s, e) in &hits {
-            let text = asislog::engine::decode::decode_bytes(&m[*s..*e], enc);
-            if show_line_num {
-                say(&format!("{}:{}", line_no, text));
-            } else {
-                say(&text);
-            }
-        }
-
-        if match_count > 0 {
-            std::process::exit(0);
-        } else {
-            std::process::exit(1);
-        }
+        drop(out);
+        std::process::exit(code);
     }
+    // `asislog -` (or no file while stdin is piped): open the piped text in
+    // the GUI, e.g. `kubectl logs pod | asislog -`. Stored as a temp file.
+    let args: Vec<String> = if args.len() == 1 && args[0] == "-" {
+        use std::io::{IsTerminal as _, Read as _};
+        if std::io::stdin().is_terminal() {
+            Vec::new()
+        } else {
+            let mut buf = Vec::new();
+            let _ = std::io::stdin().read_to_end(&mut buf);
+            let mut p = std::env::temp_dir();
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            p.push(format!("asislog-stdin-{}-{}.log", std::process::id(), ts));
+            match std::fs::write(&p, &buf) {
+                Ok(()) => vec![p.display().to_string()],
+                Err(_) => Vec::new(),
+            }
+        }
+    } else {
+        args
+    };
     let files: Vec<std::path::PathBuf> = args.iter().map(std::path::PathBuf::from).collect();
     // P1-10: instance kedua meneruskan file-nya ke instance utama lalu keluar.
     let ipc_rx = match single_instance_or_forward(&files) {

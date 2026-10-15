@@ -159,7 +159,7 @@ pub fn open_maybe_archive(path: &Path) -> Result<OpenedFile, String> {
         ArchiveKind::Gzip => {
             let f = std::fs::File::open(path)
                 .map_err(|e| format!("Gagal membuka gzip: {}", e))?;
-            let mut dec = flate2::read::GzDecoder::new(f);
+            let mut dec = flate2::read::MultiGzDecoder::new(f);
             let dir = temp_dir_for(&stem)?;
             let out_name = stem.strip_suffix(".tar").unwrap_or(&stem);
             let out = dir.join(sanitize(out_name));
@@ -246,7 +246,7 @@ pub fn open_maybe_archive(path: &Path) -> Result<OpenedFile, String> {
                 let f = std::fs::File::open(path)
                     .map_err(|e| format!("Gagal membuka tar: {}", e))?;
                 if kind == ArchiveKind::TarGz {
-                    Ok(Box::new(flate2::read::GzDecoder::new(f)) as Box<dyn std::io::Read>)
+                    Ok(Box::new(flate2::read::MultiGzDecoder::new(f)) as Box<dyn std::io::Read>)
                 } else if kind == ArchiveKind::TarBz2 {
                     Ok(Box::new(bzip2::read::BzDecoder::new(f)) as Box<dyn std::io::Read>)
                 } else {

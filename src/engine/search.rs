@@ -59,6 +59,37 @@ pub fn clamp_cache_entries(n: usize) -> usize {
     if n == 0 { DEFAULT_CACHE_ENTRIES } else { n.clamp(2, 64) }
 }
 
+/// Tests that mutate or depend on the global limits serialize on this
+/// (cargo runs tests in parallel threads; the limits are process-global).
+#[cfg(test)]
+pub static LIMITS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+thread_local!(static LIMITS_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Re-entrant (per thread) guard over [`LIMITS_TEST_LOCK`].
+#[cfg(test)]
+pub struct LimitsGuard(Option<std::sync::MutexGuard<'static, ()>>);
+
+#[cfg(test)]
+impl Drop for LimitsGuard {
+    fn drop(&mut self) {
+        if self.0.is_some() {
+            LIMITS_HELD.with(|h| h.set(false));
+        }
+    }
+}
+
+#[cfg(test)]
+pub fn limits_guard() -> LimitsGuard {
+    if LIMITS_HELD.with(|h| h.get()) {
+        return LimitsGuard(None);
+    }
+    let g = LIMITS_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    LIMITS_HELD.with(|h| h.set(true));
+    LimitsGuard(Some(g))
+}
+
 /// Batas efektif saat ini (default bila belum di-set).
 pub fn effective_max_hits() -> usize {
     let v = MAX_HITS_OVR.load(Ordering::Relaxed);
@@ -80,9 +111,166 @@ pub fn is_stale(current_gen: &Arc<AtomicU64>, job_gen: u64) -> bool {
     current_gen.load(Ordering::Relaxed) != job_gen
 }
 
-/// Count '\n' bytes in slice (single-byte encodings).
-fn count_nl(bytes: &[u8]) -> u64 {
-    return memchr::memchr_iter(b'\n', bytes).count() as u64
+
+/// Build the CLI line matcher: literal (escaped) or regex, optional
+/// case-insensitive / whole-word; `^`/`$` anchor at line ends (CRLF-aware).
+pub fn build_line_regex(
+    pattern: &str,
+    regex: bool,
+    ignore_case: bool,
+    word: bool,
+) -> Result<regex::bytes::Regex, String> {
+    let core = if regex { pattern.to_string() } else { regex::escape(pattern) };
+    let pat = if word { format!(r"\b(?:{})\b", core) } else { core };
+    regex::bytes::RegexBuilder::new(&pat)
+        .case_insensitive(ignore_case)
+        .multi_line(true)
+        .crlf(true)
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// Parallel grep over line-aligned chunks. Returns the SELECTED lines
+/// (matching, or non-matching with `invert`) as (1-based line, start, end
+/// excluding `\n` and a trailing `\r`), in file order; with `count_only`
+/// the Vec stays empty and only the count is returned. One entry per line.
+/// A match spanning a newline is re-checked against its own line only.
+pub fn grep_lines(
+    data: &[u8],
+    bom_len: usize,
+    re: &regex::bytes::Regex,
+    invert: bool,
+    count_only: bool,
+) -> (u64, Vec<(u64, usize, usize)>) {
+    use rayon::prelude::*;
+    let len = data.len();
+    if len <= bom_len {
+        return (0, Vec::new());
+    }
+    let strip_cr = |ls: usize, le: usize| if le > ls && data[le - 1] == b'\r' { le - 1 } else { le };
+    // Empty pattern: every line (fast path). Other empty-matchable patterns
+    // (`^$`, `x*`) go through find_at, which yields exactly their lines.
+    let all_lines = re.as_str().is_empty();
+    let bounds = crate::engine::index::line_chunks(data, bom_len, 8 * 1024 * 1024, None);
+    let n = bounds.len().saturating_sub(1);
+    let counts: Vec<u64> = (0..n)
+        .into_par_iter()
+        .map(|i| memchr::memchr_iter(b'\n', &data[bounds[i]..bounds[i + 1]]).count() as u64)
+        .collect();
+    let mut bases = Vec::with_capacity(n);
+    let mut acc = 1u64;
+    for c in &counts {
+        bases.push(acc);
+        acc += c;
+    }
+    // (selected-line count, selected lines) per chunk.
+    type Part = (u64, Vec<(u64, usize, usize)>);
+    let parts: Vec<Part> = (0..n)
+        .into_par_iter()
+        .map(|ci| {
+            let (s, e) = (bounds[ci], bounds[ci + 1]);
+            let mut out: Vec<(u64, usize, usize)> = Vec::new();
+            let mut cnt = 0u64;
+            if s >= e {
+                return (0, out);
+            }
+            // Matching lines of this chunk (absolute line, start, end).
+            let mut matched: Vec<(u64, usize, usize)> = Vec::new();
+            if all_lines && !invert {
+                let mut ln = bases[ci];
+                let mut ls = s;
+                for r in memchr::memchr_iter(b'\n', &data[s..e]) {
+                    matched.push((ln, ls, strip_cr(ls, s + r)));
+                    ln += 1;
+                    ls = s + r + 1;
+                }
+                if ls < e {
+                    matched.push((ln, ls, strip_cr(ls, e)));
+                }
+            } else if !all_lines {
+                let chunk = &data[s..e];
+                let mut prev = 0usize;
+                let mut prev_line = bases[ci];
+                let mut prev_ls = 0usize;
+                let mut last_line = 0u64;
+                let mut pos = 0usize;
+                while pos <= chunk.len() {
+                    let Some(m) = re.find_at(chunk, pos) else { break };
+                    let ms = m.start();
+                    // Empty match at the very end after a final '\n' is the
+                    // phantom line past EOF / the next chunk's first line.
+                    if ms == chunk.len() && (ms == 0 || chunk[ms - 1] == b'\n') {
+                        break;
+                    }
+                    let gap = &chunk[prev..ms];
+                    let mut nl = 0u64;
+                    let mut last_nl = 0usize;
+                    for k in memchr::memchr_iter(b'\n', gap) {
+                        nl += 1;
+                        last_nl = k;
+                    }
+                    let (ln, ls) = if nl == 0 { (prev_line, prev_ls) } else { (prev_line + nl, prev + last_nl + 1) };
+                    prev = ms;
+                    prev_line = ln;
+                    prev_ls = ls;
+                    let le = memchr::memchr(b'\n', &chunk[ms..]).map(|k| ms + k).unwrap_or(chunk.len());
+                    let ok = if m.end() > le {
+                        // Crossed a newline: does the line itself match?
+                        re.is_match(&chunk[ls..strip_cr(s + ls, s + le) - s])
+                    } else {
+                        true
+                    };
+                    if ok && ln != last_line {
+                        matched.push((ln, s + ls, strip_cr(s + ls, s + le)));
+                        last_line = ln;
+                    }
+                    // Next search starts on the following line.
+                    pos = le + 1;
+                }
+            }
+            if invert {
+                if all_lines {
+                    return (0, out);
+                }
+                let mut mi = 0usize;
+                let mut ln = bases[ci];
+                let mut ls = s;
+                let mut emit = |ln: u64, ls: usize, le: usize, out: &mut Vec<(u64, usize, usize)>, cnt: &mut u64| {
+                    while mi < matched.len() && matched[mi].0 < ln {
+                        mi += 1;
+                    }
+                    if mi < matched.len() && matched[mi].0 == ln {
+                        return;
+                    }
+                    *cnt += 1;
+                    if !count_only {
+                        out.push((ln, ls, strip_cr(ls, le)));
+                    }
+                };
+                for r in memchr::memchr_iter(b'\n', &data[s..e]) {
+                    emit(ln, ls, s + r, &mut out, &mut cnt);
+                    ln += 1;
+                    ls = s + r + 1;
+                }
+                if ls < e {
+                    emit(ln, ls, e, &mut out, &mut cnt);
+                }
+                return (cnt, out);
+            }
+            cnt = matched.len() as u64;
+            if !count_only {
+                out = matched;
+            }
+            (cnt, out)
+        })
+        .collect();
+    let mut total = 0u64;
+    let mut all = Vec::new();
+    for (c, mut v) in parts {
+        total += c;
+        all.append(&mut v);
+    }
+    (total, all)
 }
 
 /// Parallel literal count over line-aligned chunks (CLI `-c` path).
@@ -275,10 +463,8 @@ pub fn find_literal(
         {
             return find_regex_fast_with(&re, data, max_hits);
         }
-        // Non-UTF-8 needle (rare): fall back to ASCII fold.
-        let nl = needle.to_ascii_lowercase();
-        let dl = data.to_ascii_lowercase();
-        return find_literal_case_sensitive(&dl, &nl, data, max_hits);
+        // Unreachable in practice (escaped patterns always compile). Never
+        // lowercase-copy the whole file: degrade to an exact search.
     }
     find_literal_case_sensitive(data, needle, data, max_hits)
 }
@@ -488,10 +674,6 @@ fn find_regex_fast_with(
                 truncated = true;
                 return true;
             }
-            if hits.len() > MAX_STORED_HITS {
-                truncated = true;
-                return true;
-            }
         }
         false
     });
@@ -617,172 +799,6 @@ fn find_regex_fancy(
     });
     Ok((hits, truncated))
 }
-/// Calls `on_batch(batch)` with 200-500 hits without freezing UI.
-/// `should_abort()` is polled per chunk (search_gen).
-pub fn chunked_literal_search<F>(
-    data: &[u8],
-    needle: &[u8],
-    case_sensitive: bool,
-    generation: u64,
-    current_gen: &Arc<AtomicU64>,
-    mut on_batch: F,
-) -> (Vec<Hit>, bool)
-where
-    F: FnMut(Vec<Hit>),
-{
-    let mut all = Vec::new();
-    if needle.is_empty() || data.is_empty() {
-        return (all, false);
-    }
-    let needle_cmp: Vec<u8> = if case_sensitive {
-        needle.to_vec()
-    } else {
-        needle.to_ascii_lowercase()
-    };
-    let finder = memchr::memmem::Finder::new(&needle_cmp);
-    let overlap = needle_cmp.len().min(16 * 1024);
-    let mut offset = 0usize;
-    let mut base_line: u64 = 1;
-    let mut truncated = false;
-    let mut pending: Vec<Hit> = Vec::with_capacity(SEARCH_BATCH);
-
-    // Precompute: we walk chunk by chunk; line counting via newlines before matches.
-    let mut carry_nl_count = 0u64;
-    while offset < data.len() {
-        if is_stale(current_gen, generation) {
-            break;
-        }
-        let end = (offset + SEARCH_CHUNK).min(data.len());
-        let chunk = &data[offset..end];
-        // For case-insensitive, lowercase chunk copy (4 MiB temp, bounded RAM).
-        let owned;
-        let hay: &[u8] = if case_sensitive {
-            chunk
-        } else {
-            owned = chunk.to_ascii_lowercase();
-            // SAFETY: owned lives until end of iteration; use scoped search below.
-            // We handle by searching inside this block via a helper closure.
-            &owned
-        };
-        // line starts relative to chunk, but first line may be a continuation
-        // of previous chunk's last line. Handle by tracking whether chunk
-        // starts mid-line: if offset>0 and data[offset-1] != b'\n', first line
-        // is a continuation (same line number as carry).
-        let starts_mid_line = offset > 0 && data[offset - 1] != b'\n';
-        // Build relative line starts.
-        let mut rel_starts: Vec<usize> = Vec::new();
-        if starts_mid_line {
-            // first partial line belongs to previous line; its start is not here.
-        } else {
-            rel_starts.push(0);
-        }
-        for i in memchr::memchr_iter(b'\n', hay) {
-            if i + 1 < hay.len() {
-                rel_starts.push(i + 1);
-            }
-        }
-        // Number of newlines in this chunk determines base_line advance for next chunk.
-        let nl_in_chunk = count_nl(chunk);
-        // Matches arrive ascending: running newline count, O(chunk + hits).
-        let mut prev_m = 0usize;
-        let mut nl_run = 0u64;
-        for m in finder.find_iter(hay) {
-            // Skip matches fully inside overlap region already reported?
-            // Overlap handling: we extended previous chunk? Simpler approach:
-            // we do NOT extend chunks; instead matches crossing boundary may be missed
-            // if needle spans chunks. To fix, re-scan overlap window separately.
-            // Given 4 MiB chunks and small needles, the miss window is tiny;
-            // we compensate by starting next chunk `overlap` bytes earlier when
-            // the chunk ends mid-line AND needle longer than 1. Implement by
-            // adjusting offset advance below.
-            let global = offset + m;
-            // Determine line: running newlines before m within chunk + base.
-            nl_run += count_nl(&chunk[prev_m..m.min(chunk.len())]);
-            prev_m = m;
-            let line = base_line + nl_run;
-            // Column: distance to previous \n within combined view.
-            let mut ls_rel = 0usize;
-            // find greatest rel_start <= m, else line start is before chunk.
-            let mut found = false;
-            for &rs in rel_starts.iter().rev() {
-                if rs <= m {
-                    ls_rel = rs;
-                    found = true;
-                    break;
-                }
-            }
-            let (gline_start, col_start) = if found {
-                (offset + ls_rel, (m - ls_rel) as u32)
-            } else {
-                // continuation line: scan backwards in data for previous \n.
-                let mut p = global;
-                while p > 0 && data[p - 1] != b'\n' {
-                    p -= 1;
-                }
-                (p, (global - p) as u32)
-            };
-            let hit = Hit {
-                line,
-                byte: gline_start as u64,
-                col_start,
-                col_end: col_start + (needle_cmp.len() as u32),
-            };
-            // Deduplicate overlap re-scans: skip if already in `all` tail.
-            if let Some(last) = all.last().or(pending.last()) {
-                if last.line == hit.line && last.col_start == hit.col_start {
-                    continue;
-                }
-            }
-            pending.push(hit.clone());
-            all.push(hit);
-            if pending.len() >= SEARCH_BATCH {
-                on_batch(std::mem::take(&mut pending));
-            }
-            if all.len() >= MAX_STORED_HITS {
-                truncated = true;
-                break;
-            }
-        }
-        if !pending.is_empty() && (end == data.len() || pending.len() >= 200) {
-            // flush periodically
-            if pending.len() >= 200 || end == data.len() {
-                on_batch(std::mem::take(&mut pending));
-            }
-        }
-        if truncated || is_stale(current_gen, generation) {
-            break;
-        }
-        // Advance: if needle could span boundary, step back by overlap.
-        carry_nl_count += nl_in_chunk;
-        base_line = 1 + carry_nl_count;
-        // Correct base_line when data ends with newline? line count handled by search;
-        // keep simple.
-        if end == data.len() {
-            break;
-        }
-        let step = SEARCH_CHUNK.saturating_sub(if overlap > 0 && needle.len() > 1 { overlap } else { 0 });
-        offset += step.max(1);
-        // Recompute carry from scratch is O(n^2); instead we maintain incrementally.
-        // But stepping back `overlap` bytes double counts newlines in overlap.
-        // Subtract them:
-        if overlap > 0 && needle.len() > 1 {
-            let back_start = offset.saturating_sub(0); // offset already advanced
-            let overlap_region_start = back_start;
-            // count newlines in the re-scanned overlap to correct carry:
-            let rs = overlap_region_start.min(data.len());
-            let re_end = (rs + overlap).min(data.len());
-            if re_end > rs {
-                let dbl = count_nl(&data[rs..re_end]);
-                carry_nl_count = carry_nl_count.saturating_sub(dbl);
-                base_line = 1 + carry_nl_count;
-            }
-        }
-    }
-    if !pending.is_empty() {
-        on_batch(pending);
-    }
-    (all, truncated)
-}
 
 #[cfg(test)]
 mod tests {
@@ -874,16 +890,6 @@ mod tests {
         assert!(!is_stale(&cur, 5));
         cur.store(6, Ordering::Relaxed);
         assert!(is_stale(&cur, 5));
-    }
-
-    #[test]
-    fn chunked_matches_simple() {
-        let data = b"aaa\nbbb ERROR\nccc\n";
-        let gen = Arc::new(AtomicU64::new(1));
-        let mut batches = 0;
-        let (all, _) = chunked_literal_search(data, b"ERROR", true, 1, &gen, |_b| batches += 1);
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0].line, 2);
     }
 }
 
@@ -1021,6 +1027,7 @@ mod cache_tests {
 
     #[test]
     fn search_limits_clamp_and_effective() {
+        let _g = limits_guard();
         assert_eq!(clamp_max_hits(0), MAX_STORED_HITS);
         assert_eq!(clamp_max_hits(5), 10_000);
         assert_eq!(clamp_max_hits(50_000), 50_000);
@@ -1121,6 +1128,69 @@ mod cache_tests {
         let want = oracle_grep(&big, b"ERROR", 0);
         assert_eq!(got.len(), want.len());
         assert_eq!(got, want);
+    }
+
+    /// grep_lines vs a naive per-line oracle: literal/regex, -i, -w, -v,
+    /// anchors on CRLF, empty-matchable patterns, multi-MB fan-out.
+    #[test]
+    fn grep_lines_matches_per_line_oracle() {
+        fn oracle(data: &[u8], re: &regex::bytes::Regex, invert: bool) -> Vec<(u64, usize, usize)> {
+            let mut out = Vec::new();
+            let mut ln = 1u64;
+            let mut pos = 0usize;
+            while pos < data.len() {
+                let nl = memchr::memchr(b'\n', &data[pos..]).map(|i| pos + i).unwrap_or(data.len());
+                let mut end = nl;
+                if end > pos && data[end - 1] == b'\r' {
+                    end -= 1;
+                }
+                if re.is_match(&data[pos..end]) != invert {
+                    out.push((ln, pos, end));
+                }
+                ln += 1;
+                pos = nl + 1;
+            }
+            out
+        }
+        let mut big = Vec::new();
+        for i in 0..150_000u32 {
+            let l = match i % 5 {
+                0 => format!("2026-10-15 ERROR Timeout id={} error again\r\n", i),
+                1 => "\r\n".to_string(),
+                2 => format!("2026-10-15 info user=budi id={}\n", i),
+                3 => format!("errors={} not a word\n", i),
+                _ => format!("WARN slow {}ms\n", i % 997),
+            };
+            big.extend_from_slice(l.as_bytes());
+        }
+        let cases: Vec<(&str, bool, bool, bool)> = vec![
+            ("ERROR", false, false, false),
+            ("error", false, true, false),
+            ("error", false, true, true),
+            (r"id=\d+5$", true, false, false),
+            (r"^$", true, false, false),
+            (r"^WARN", true, false, false),
+            ("x*", true, false, false),
+            ("", false, false, false),
+            ("a.b", false, false, false),
+        ];
+        for (pat, rx, ci, word) in cases {
+            let re = build_line_regex(pat, rx, ci, word).unwrap();
+            for invert in [false, true] {
+                let (n, got) = grep_lines(&big, 0, &re, invert, false);
+                let want = oracle(&big, &re, invert);
+                assert_eq!(got, want, "pat={:?} rx={} ci={} w={} v={}", pat, rx, ci, word, invert);
+                assert_eq!(n as usize, want.len());
+                let (nc, empty) = grep_lines(&big, 0, &re, invert, true);
+                assert!(empty.is_empty());
+                assert_eq!(nc, n);
+            }
+        }
+        // Small inputs + BOM + no trailing newline.
+        let small = b"\xef\xbb\xbfalpha\nbeta\r\ngamma";
+        let re = build_line_regex("a$", true, false, false).unwrap();
+        let (_, got) = grep_lines(small, 3, &re, false, false);
+        assert_eq!(got.iter().map(|g| g.0).collect::<Vec<_>>(), vec![1, 2, 3]);
     }
 
     fn finder_contains(hay: &[u8], needle: &[u8]) -> bool {

@@ -88,13 +88,15 @@ impl eframe::App for AsisLogApp {
             self.render_zen_search(ctx, cur_idx);
         }
         self.render_panels(ctx, cur_idx);
+        // Side/bottom panels must be laid out BEFORE the CentralPanel (the
+        // viewport); added after it, the histogram overlapped the log.
+        if self.hist_panel_open {
+            self.render_histogram_panel(ctx, cur_idx);
+        }
         self.render_viewport(ctx, cur_idx);
         self.render_dialogs_main(ctx, cur_idx);
         self.render_highlight(ctx);
         self.render_misc(ctx, cur_idx);
-        if self.hist_panel_open {
-            self.render_histogram_panel(ctx, cur_idx);
-        }
         if self.top_n_open {
             self.render_top_n_panel(ctx, cur_idx);
         }
@@ -124,6 +126,8 @@ impl eframe::App for AsisLogApp {
                     || t.marker_rx.is_some()
                     || t.follow_note.is_some()
                     || t.qf_open
+                    || t.jump_job.is_some()
+                    || t.export_rx.is_some()
             });
         if busy {
             ctx.request_repaint_after(Duration::from_millis(120));

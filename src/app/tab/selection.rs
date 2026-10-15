@@ -1,0 +1,406 @@
+// English comments: navigation, selection model (line / portion / multi-line drag), format detection.
+
+use super::*;
+
+impl TabState {
+    pub(crate) fn center_on_line(&mut self, line: u64) {
+        // Posisikan baris ~40% dari atas viewport (bukan paling atas)
+        // agar konteks sebelum match ikut terbaca.
+        let row = self.view_row_of_line(line).unwrap_or(0);
+        let off = (self.last_visible.max(10) * 2 / 5).max(3);
+        self.top_row = row.saturating_sub(off);
+    }
+
+    pub(crate) fn view_row_of_line(&self, line: u64) -> Option<u64> {
+        // mode_lines terurut (binary search); filter_map bitmap terkompresi.
+        if self.view_mode != ViewMode::All {
+            return self.mode_lines.binary_search(&line).ok().map(|i| i as u64);
+        }
+        if self.doc.filter_active {
+            self.doc.filter_map.line_to_row(line)
+        } else {
+            if line < 1 {
+                return None;
+            }
+            Some(line - 1)
+        }
+    }
+
+    pub(crate) fn jump_to_hit(&mut self, idx: usize) {
+        if idx >= self.doc.hits.len() {
+            return;
+        }
+        self.current_hit = Some(idx);
+        let ln = self.doc.hits[idx].line;
+        self.selected_line = ln;
+        self.center_on_line(ln);
+        self.record_nav(ln);
+    }
+
+    /// Catat lokasi ke history (maks 200; memotong cabang maju).
+    pub(crate) fn record_nav(&mut self, line: u64) {
+        if self.hist.last() == Some(&line) {
+            return;
+        }
+        self.hist.truncate(self.hist_pos);
+        self.hist.push(line);
+        if self.hist.len() > 200 {
+            self.hist.remove(0);
+        }
+        self.hist_pos = self.hist.len();
+    }
+
+    /// Lompat tercatat (goto, hasil, penanda, strip): pilih + pusatkan + catat.
+    pub(crate) fn nav_to(&mut self, line: u64) {
+        self.selected_line = line;
+        self.center_on_line(line);
+        self.record_nav(line);
+    }
+
+    /// History maju/mundur tanpa mencatat (Alt+Left/Right).
+    pub(crate) fn go_hist(&mut self, back: bool) -> bool {
+        if self.hist.is_empty() {
+            return false;
+        }
+        if back {
+            if self.hist_pos <= 1 {
+                return false;
+            }
+            self.hist_pos -= 1;
+        } else if self.hist_pos < self.hist.len() {
+            self.hist_pos += 1;
+        } else {
+            return false;
+        }
+        let ln = self.hist[self.hist_pos - 1];
+        self.selected_line = ln;
+        self.center_on_line(ln);
+        true
+    }
+
+    /// Penanda sebelumnya/berikutnya (Alt+Up/Down).
+    pub(crate) fn go_mark(&mut self, prev: bool) -> bool {
+        if self.doc.bookmarks.is_empty() {
+            return false;
+        }
+        let cur = self.selected_line;
+        let target = if prev {
+            self.doc
+                .bookmarks
+                .iter()
+                .rev()
+                .find(|b| b.line < cur)
+                .or_else(|| self.doc.bookmarks.iter().last())
+        } else {
+            self.doc
+                .bookmarks
+                .iter()
+                .find(|b| b.line > cur)
+                .or_else(|| self.doc.bookmarks.first())
+        };
+        if let Some(b) = target {
+            let ln = b.line;
+            self.nav_to(ln);
+            true
+        } else {
+            false
+        }
+    }
+
+    // ---- P0-2: selection helpers (single + portion + multi non-kontigu) ----
+
+    /// Rentang baris terseleksi (asc) bila seleksi baris aktif.
+    pub(crate) fn sel_range(&self) -> Option<(u64, u64)> {
+        match (self.sel_anchor, self.sel_active) {
+            (Some(a), Some(b)) => Some((a.min(b), a.max(b))),
+            _ => None,
+        }
+    }
+
+    /// True bila ada seleksi apa pun (primer / portion / multi).
+    pub(crate) fn sel_has_any(&self) -> bool {
+        self.sel_anchor.is_some() || self.sel_portion.is_some() || !self.sel_extra.is_empty()
+    }
+
+    /// Semua rentang (primer + ekstra), tergabung & terurut.
+    pub(crate) fn sel_all_ranges(&self) -> Vec<(u64, u64)> {
+        let mut v: Vec<(u64, u64)> = Vec::new();
+        if let Some((lo, hi)) = self.sel_range() {
+            v.push((lo, hi));
+        }
+        v.extend(self.sel_extra.iter().copied());
+        if v.is_empty() {
+            return v;
+        }
+        v.sort();
+        // Gabung tumpang-tindih / bersebelahan.
+        let mut out: Vec<(u64, u64)> = Vec::with_capacity(v.len());
+        for (lo, hi) in v {
+            if let Some(last) = out.last_mut() {
+                if lo <= last.1.saturating_add(1) {
+                    last.1 = last.1.max(hi);
+                    continue;
+                }
+            }
+            out.push((lo, hi));
+        }
+        out
+    }
+
+    /// Jumlah baris dalam seluruh seleksi (0 bila tak ada).
+    pub(crate) fn sel_line_count(&self) -> u64 {
+        self.sel_all_ranges().iter().map(|(lo, hi)| hi - lo + 1).sum()
+    }
+
+    /// Baris terpilih (seleksi berisi baris)?
+    pub(crate) fn sel_contains(&self, line: u64) -> bool {
+        if let Some((lo, hi)) = self.sel_range() {
+            if line >= lo && line <= hi {
+                return true;
+            }
+        }
+        self.sel_extra.iter().any(|(lo, hi)| line >= *lo && line <= *hi)
+    }
+
+    /// Mulai seleksi (klik biasa): reset portion + multi, anchor = baris.
+    /// Built-in log format of this file (index into `formats::FORMATS`),
+    /// detected once from the first 200 lines; None = not recognized (or
+    /// only the generic grammar, which has no extra columns).
+    pub(crate) fn log_format_idx(&mut self) -> Option<usize> {
+        if let Some(c) = self.fmt_cache {
+            return c;
+        }
+        let mut sample = Vec::new();
+        for ln in 1..=200u64 {
+            match self.doc.get_line_head(ln, 2048) {
+                Some((t, _, _)) => sample.push(t),
+                None => break,
+            }
+        }
+        let fmts = &crate::engine::formats::FORMATS;
+        let r = crate::engine::formats::detect(&sample).map(|(i, _)| i).filter(|&i| i < fmts.len() - 1);
+        if !sample.is_empty() {
+            self.fmt_cache = Some(r);
+        }
+        r
+    }
+
+    /// Partial (start, end) char columns of `line` when it is the first or
+    /// last line of an editor-style multi-line drag; None otherwise
+    /// (middle lines are fully selected, other lines unselected).
+    pub(crate) fn sel_stream_cols(&self, line: u64) -> Option<(u32, u32)> {
+        let (ca, cb) = self.sel_cols?;
+        let (a, b) = (self.sel_anchor?, self.sel_active?);
+        if a == b {
+            return None;
+        }
+        let ((lo, lo_c), (hi, hi_c)) = if a < b { ((a, ca), (b, cb)) } else { ((b, cb), (a, ca)) };
+        if line == lo {
+            Some((lo_c, u32::MAX))
+        } else if line == hi {
+            Some((0, hi_c))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn sel_start(&mut self, line: u64, extend: bool) {
+        if !extend {
+            self.sel_anchor = Some(line);
+        }
+        self.sel_active = Some(line);
+        self.sel_portion = None;
+        self.sel_cols = None;
+        if !extend {
+            self.sel_extra.clear();
+        }
+        self.selected_line = line;
+    }
+
+    /// Perluas seleksi ke baris (drag / Shift+klik).
+    pub(crate) fn sel_extend(&mut self, line: u64) {
+        if self.sel_anchor.is_none() {
+            self.sel_anchor = Some(line);
+        }
+        self.sel_active = Some(line);
+        self.sel_cols = None; // Shift+click = whole lines
+        self.selected_line = line;
+    }
+
+    /// Ctrl+klik: toggle satu baris ke/dari himpunan multi-seleksi.
+    /// Portion ikut gugur (tak campur dengan multi). Mengembalikan true
+    /// bila baris kini terseleksi.
+    pub(crate) fn sel_toggle(&mut self, line: u64) -> bool {
+        self.sel_portion = None;
+        self.sel_cols = None;
+        // Bila baris ada di primer -> keluarkan dari primer ke ekstra.
+        if let Some((lo, hi)) = self.sel_range() {
+            if line >= lo && line <= hi {
+                self.sel_extra.clear();
+                if lo < line {
+                    self.sel_extra.push((lo, line - 1));
+                }
+                if line < hi {
+                    self.sel_extra.push((line + 1, hi));
+                }
+                self.sel_anchor = None;
+                self.sel_active = None;
+                self.selected_line = line;
+                return false;
+            }
+        }
+        // Bila ada di ekstra -> keluarkan (belah bila perlu).
+        if let Some(idx) = self.sel_extra.iter().position(|(lo, hi)| line >= *lo && line <= *hi) {
+            let (lo, hi) = self.sel_extra.remove(idx);
+            if lo < line {
+                self.sel_extra.push((lo, line - 1));
+            }
+            if line < hi {
+                self.sel_extra.push((line + 1, hi));
+            }
+            self.sel_extra.sort();
+            self.selected_line = line;
+            return false;
+        }
+        // Tambahkan: gabung ke primer bila bersebelahan, else ke ekstra.
+        if let Some((lo, hi)) = self.sel_range() {
+            if line + 1 == lo || hi + 1 == line {
+                self.sel_anchor = Some(lo.min(line));
+                self.sel_active = Some(hi.max(line));
+                self.selected_line = line;
+                return true;
+            }
+            self.sel_extra.push((lo, hi));
+        }
+        self.sel_anchor = Some(line);
+        self.sel_active = Some(line);
+        self.sel_extra.sort();
+        // Normalisasi cepat: gabung bila ekstra kini bersebelahan.
+        let merged = self.sel_all_ranges();
+        self.sel_extra.clear();
+        if merged.len() > 1 {
+            // Primer = rentang yang memuat `line`, sisanya ekstra.
+            for (lo, hi) in merged {
+                if line >= lo && line <= hi {
+                    self.sel_anchor = Some(lo);
+                    self.sel_active = Some(hi);
+                } else {
+                    self.sel_extra.push((lo, hi));
+                }
+            }
+        }
+        self.selected_line = line;
+        true
+    }
+
+    /// Batalkan seluruh seleksi.
+    pub(crate) fn sel_clear(&mut self) {
+        self.sel_anchor = None;
+        self.sel_active = None;
+        self.sel_portion = None;
+        self.sel_cols = None;
+        self.sel_extra.clear();
+    }
+
+    /// Salin teks seleksi (portion / multi / baris penuh / baris aktif).
+    pub(crate) fn sel_copy_text(&mut self) -> Result<String, String> {
+        // Portion select menang: satu baris sebagian.
+        if let Some((ln, cs, ce)) = self.sel_portion {
+            let text = self.doc.get_line_text(ln).unwrap_or_default();
+            let chars: Vec<char> = text.chars().collect();
+            let a = (cs as usize).min(chars.len());
+            let b = (ce as usize).min(chars.len());
+            let (lo, hi) = (a.min(b), a.max(b));
+            let out: String = chars[lo..hi].iter().collect();
+            return Ok(out);
+        }
+        // Editor-style multi-line drag: partial first/last line.
+        if let (Some((ca, cb)), Some(a), Some(b), true) =
+            (self.sel_cols, self.sel_anchor, self.sel_active, self.sel_extra.is_empty())
+        {
+            if a != b {
+                let ((lo, lo_c), (hi, hi_c)) = if a < b { ((a, ca), (b, cb)) } else { ((b, cb), (a, ca)) };
+                if hi - lo > 5_000_000 {
+                    return Err(String::from("Pilihan melebihi 16 MB."));
+                }
+                let mut out = String::new();
+                for ln in lo..=hi {
+                    let text = self.doc.get_line_text(ln).ok_or_else(|| String::from("Baris di luar jangkauan."))?;
+                    let piece: String = if ln == lo {
+                        text.chars().skip(lo_c as usize).collect()
+                    } else if ln == hi {
+                        text.chars().take(hi_c as usize).collect()
+                    } else {
+                        text
+                    };
+                    if ln > lo {
+                        out.push('\n');
+                    }
+                    out.push_str(&piece);
+                    if out.len() > crate::engine::COPY_CAP_BYTES {
+                        return Err(String::from("Pilihan melebihi 16 MB."));
+                    }
+                }
+                return Ok(out);
+            }
+        }
+        let ranges = self.sel_all_ranges();
+        if ranges.is_empty() {
+            // Fallback: baris aktif.
+            return self.doc.copy_range_text(self.selected_line, self.selected_line);
+        }
+        let total: u64 = ranges.iter().map(|(lo, hi)| hi - lo + 1).sum();
+        if total > 5_000_000 {
+            return Err(String::from("Pilihan melebihi 16 MB."));
+        }
+        if ranges.len() == 1 {
+            // No trailing newline: pasting a blocked line must not add an
+            // empty line after it.
+            let mut s = self.doc.copy_range_text(ranges[0].0, ranges[0].1)?;
+            if s.ends_with('\n') {
+                s.pop();
+            }
+            return Ok(s);
+        }
+        let mut out = String::new();
+        for (i, (lo, hi)) in ranges.iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            out.push_str(&self.doc.copy_range_text(*lo, *hi)?);
+            if out.len() > 16 * 1024 * 1024 {
+                return Err(String::from("Pilihan melebihi 16 MB."));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Select word di sekitar kolom (double-click): portion select.
+    pub(crate) fn sel_word_at(&mut self, line: u64, col_char: u32) {
+        self.sel_cols = None;
+        let Some(text) = self.doc.get_line_text(line) else { return };
+        let chars: Vec<char> = text.chars().collect();
+        if chars.is_empty() {
+            return;
+        }
+        let i = (col_char as usize).min(chars.len() - 1);
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        if !is_word(chars[i]) {
+            // Tanda baca/spasi: pilih karakter tunggal itu.
+            self.sel_portion = Some((line, i as u32, i as u32 + 1));
+            self.sel_extra.clear();
+            return;
+        }
+        let mut a = i;
+        while a > 0 && is_word(chars[a - 1]) {
+            a -= 1;
+        }
+        let mut b = i;
+        while b + 1 < chars.len() && is_word(chars[b + 1]) {
+            b += 1;
+        }
+        self.sel_portion = Some((line, a as u32, b as u32 + 1));
+        self.sel_extra.clear();
+        self.selected_line = line;
+    }
+}

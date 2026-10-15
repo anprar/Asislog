@@ -331,6 +331,49 @@ pub fn auto_parse(line: &str) -> Option<ParsedRecord> {
             ts,
         });
     }
+    // Built-in format library (log4j, Tomcat, Apache/Nginx, syslog): named
+    // columns (thread, logger, status, host, ...) + zone-aware timestamp.
+    // The trailing generic grammar is skipped (parse_generic below handles
+    // it with k=v extraction).
+    let fmts = &crate::engine::formats::FORMATS;
+    for &fi in crate::engine::formats::candidates(line) {
+        let f = &fmts[fi];
+        if let Some(rec) = f.parse(line) {
+            let get = |k: &str| rec.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()).filter(|v| !v.is_empty());
+            let msg = get("msg").or_else(|| get("path"));
+            let mut fields: Vec<(String, String)> =
+                rec.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            if let Some(m) = &msg {
+                for kv in extract_kv(m, 6) {
+                    if !fields.iter().any(|(k, _)| *k == kv.0) {
+                        fields.push(kv);
+                    }
+                }
+            }
+            return Some(ParsedRecord {
+                level: get("level"),
+                ts: f.ts_ms(line).map(|ms| ms.div_euclid(1000)),
+                ts_raw: get("ts"),
+                msg,
+                fields,
+            });
+        }
+    }
+    let logfmt = if line.contains('=') { crate::engine::formats::parse_logfmt(line) } else { None };
+    if let Some(kv) = logfmt {
+        let get = |k: &[&str]| kv.iter().find(|(n, _)| k.contains(&n.as_str())).map(|(_, v)| v.clone());
+        let ts_raw = get(&["time", "ts", "timestamp", "t"]);
+        return Some(ParsedRecord {
+            level: get(&["level", "lvl", "severity"]),
+            msg: get(&["msg", "message"]),
+            ts: ts_raw
+                .as_deref()
+                .and_then(|t| crate::engine::formats::parse_ts(t, crate::engine::formats::TsKind::Iso))
+                .map(|ms| ms.div_euclid(1000)),
+            ts_raw,
+            fields: kv,
+        });
+    }
     if let Some(c) = crate::engine::sqlcols::parse_sql_cols(line) {
         let ts = crate::engine::Doc::parse_timestamp_prefix(c.timestamp.trim());
         let mut fields = vec![

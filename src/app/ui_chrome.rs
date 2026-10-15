@@ -209,16 +209,66 @@ impl AsisLogApp {
             return;
         }
 
-        // ---- bar bilah atas standar: sesi file ----
+        // ---- bar bilah atas standar: menubar desktop + tab ----
+        // Desain: 1 baris menu (File/Riwayat/Workspace/Tampilan/Alat/Bantuan)
+        // + kanan utilitas ringkas. Anti-bertumpuk: horizontal tunggal
+        // (tanpa wrap) agar fokus user tetap ke kolom Cari di bawahnya.
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
+            // Aksi tertunda dari menu (dieksekusi setelah pinjam UI selesai).
+            let mut goto_open = false;
+            let mut export_open = false;
+            let mut open_marks = false;
+            let mut open_hl = false;
+            let mut open_scratch = false;
+            let mut toggle_analyze = false;
+            let mut scope_open = false;
+            let mut range_open_menu = false;
+            let mut folder_open = false;
+            let mut ext_open = false;
+            let mut copy_path = false;
             ui.horizontal(|ui| {
                 // Logo vektor AsisLog anti-tofu & DPI-crisp.
                 logo_icons::paint_logo(ui, 24.0);
                 ui.strong("AsisLog");
                 ui.separator();
-                if ui.button(lang.tr("Buka")).clicked() {
-                    self.open_dialog();
-                }
+                // Menu File: semua aksi berkas dalam satu submenu desktop.
+                crate::ui::icons::menu_drop_down(ui, lang.tr("File"), |ui| {
+                    if ui.button(lang.tr("Buka file…")).on_hover_text(lang.tr("Buka file log (Ctrl+O)")).clicked() {
+                        self.open_dialog();
+                        ui.close();
+                    }
+                    if ui.button(lang.tr("Buka URL…")).on_hover_text(lang.tr("Unduh http(s) ke temp lalu buka")).clicked() {
+                        self.url_open = true;
+                        ui.close();
+                    }
+                    if ui.button(lang.tr("Tempel teks…")).on_hover_text(lang.tr("Tempel teks (Ctrl+V) lalu buka sebagai file")).clicked() {
+                        self.paste_open = true;
+                        ui.close();
+                    }
+                    ui.separator();
+                    let has_tab = !self.tabs.is_empty();
+                    if ui.add_enabled(has_tab, egui::Button::new(lang.tr("Ekspor hasil…"))).on_hover_text(lang.tr("Simpan hasil pencarian ke file baru")).clicked() {
+                        export_open = true;
+                        ui.close();
+                    }
+                    if ui.add_enabled(has_tab, egui::Button::new(lang.tr("Ke baris…"))).on_hover_text(lang.tr("Ke nomor baris, persen, akhir, atau cap waktu (Ctrl+G)")).clicked() {
+                        goto_open = true;
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.add_enabled(has_tab, egui::Button::new(lang.tr("Buka folder file"))).clicked() {
+                        folder_open = true;
+                        ui.close();
+                    }
+                    if ui.add_enabled(has_tab, egui::Button::new(lang.tr("Buka di aplikasi"))).clicked() {
+                        ext_open = true;
+                        ui.close();
+                    }
+                    if ui.add_enabled(has_tab, egui::Button::new(lang.tr("Salin path penuh"))).clicked() {
+                        copy_path = true;
+                        ui.close();
+                    }
+                });
                 // Riwayat file + favorit.
                 crate::ui::icons::menu_drop_down(ui, lang.tr("Riwayat"), |ui| {
                     let mut open: Option<PathBuf> = None;
@@ -306,22 +356,36 @@ impl AsisLogApp {
                         self.open_file(p);
                     }
                 });
-                // Buka dari URL / tempel teks (pekerjaan support).
-                crate::ui::icons::menu_drop_down(ui, lang.tr("URL/teks"), |ui| {
-                    if ui
-                        .button(lang.tr("Buka URL…"))
-                        .on_hover_text(lang.tr("Unduh http(s) ke temp lalu buka"))
-                        .clicked()
-                    {
-                        self.url_open = true;
+                // Menu Alat: semua perkakas dalam satu submenu (anti-bertumpuk).
+                crate::ui::icons::menu_drop_down(ui, lang.tr("Alat"), |ui| {
+                    let has_tab = !self.tabs.is_empty();
+                    if ui.add_enabled(has_tab, egui::Button::new(lang.tr("Ke baris…"))).on_hover_text(lang.tr("Ke nomor baris, persen, akhir, atau cap waktu (Ctrl+G)")).clicked() {
+                        goto_open = true;
                         ui.close();
                     }
-                    if ui
-                        .button(lang.tr("Tempel teks…"))
-                        .on_hover_text(lang.tr("Tempel teks (Ctrl+V) lalu buka sebagai file"))
-                        .clicked()
-                    {
-                        self.paste_open = true;
+                    if ui.add_enabled(has_tab, egui::Button::new(lang.tr("Cakupan…"))).on_hover_text(lang.tr("Batasi pencarian ke rentang baris")).clicked() {
+                        scope_open = true;
+                        ui.close();
+                    }
+                    if ui.add_enabled(has_tab, egui::Button::new(lang.tr("Rentang waktu…"))).on_hover_text(lang.tr("Tampilkan hanya baris dalam rentang cap waktu")).clicked() {
+                        range_open_menu = true;
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button(lang.tr("Penanda")).on_hover_text(lang.tr("Panel penanda (Ctrl+Shift+B)")).clicked() {
+                        open_marks = true;
+                        ui.close();
+                    }
+                    if ui.button(lang.tr("Sorotan…")).on_hover_text(lang.tr("Aturan highlight kustom")).clicked() {
+                        open_hl = true;
+                        ui.close();
+                    }
+                    if ui.button(lang.tr("Catatan")).on_hover_text(lang.tr("Scratchpad: catatan + base64/JWT/JSON/SQL")).clicked() {
+                        open_scratch = true;
+                        ui.close();
+                    }
+                    if ui.button(lang.tr("Analisis")).on_hover_text(lang.tr("Analisis Log (Parser · SQL · Gabung)")).clicked() {
+                        toggle_analyze = true;
                         ui.close();
                     }
                 });
@@ -395,17 +459,20 @@ impl AsisLogApp {
                     }
                 });
 
-                // Tombol utilitas ringkas di kanan: Palet, Bagi, Layar Penuh, Pengaturan, Bantuan
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(lang.f1("v{} · i", env!("CARGO_PKG_VERSION")))
-                        .on_hover_text(lang.tr("Tentang AsisLog (versi + log fitur)"))
-                        .clicked()
-                    {
-                        self.about_open = true;
-                    }
-                    if ui.button("?").on_hover_text(lang.tr("Daftar pintasan (F1)")).clicked() {
+                // Menu Bantuan desktop: pintasan + tentang dalam submenu.
+                crate::ui::icons::menu_drop_down(ui, lang.tr("Bantuan"), |ui| {
+                    if ui.button(lang.tr("Daftar pintasan (F1)")).clicked() {
                         self.shortcuts_open = true;
+                        ui.close();
                     }
+                    if ui.button(lang.f1("Tentang AsisLog v{}", env!("CARGO_PKG_VERSION"))).on_hover_text(lang.tr("Versi + log fitur")).clicked() {
+                        self.about_open = true;
+                        ui.close();
+                    }
+                });
+
+                // Tombol utilitas ringkas di kanan: Palet, Bagi, Layar Penuh, Pengaturan
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .button(lang.tr("Pengaturan"))
                         .on_hover_text(lang.tr("Pengaturan AsisLog (Ctrl+,)"))
@@ -413,7 +480,7 @@ impl AsisLogApp {
                     {
                         self.options_open = !self.options_open;
                     }
-                    if ui.button(lang.tr("Layar Penuh (F11)")).on_hover_text(lang.tr("Layar Penuh: sembunyikan 5 baris kontrol ke 1 baris ramping (F11)")).clicked() {
+                    if ui.button(lang.tr("Layar Penuh (F11)")).on_hover_text(lang.tr("Layar Penuh: sembunyikan kontrol ke 1 baris ramping (F11)")).clicked() {
                         self.zen_mode = true;
                         self.cfg_dirty = true;
                     }
@@ -437,6 +504,51 @@ impl AsisLogApp {
                     }
                 });
             });
+            // Terapkan aksi menu File/Alat yang tertunda (di luar pinjam UI).
+            if !self.tabs.is_empty() {
+                let cur = self.current.min(self.tabs.len() - 1);
+                if goto_open {
+                    self.tabs[cur].goto_open = true;
+                }
+                if export_open {
+                    self.tabs[cur].export_open = true;
+                }
+                if open_marks {
+                    self.tabs[cur].show_bookmarks = !self.tabs[cur].show_bookmarks;
+                }
+                if scope_open {
+                    self.tabs[cur].scope_open = true;
+                }
+                if folder_open {
+                    let p = self.tabs[cur].doc.path.clone();
+                    let mut st = String::new();
+                    show_in_explorer(&p, &mut st, self.lang);
+                    self.tabs[cur].doc.status = st;
+                }
+                if ext_open {
+                    let p = self.tabs[cur].doc.path.clone();
+                    let mut st = String::new();
+                    open_in_default_app(&p, &mut st, self.lang);
+                    self.tabs[cur].doc.status = st;
+                }
+                if copy_path {
+                    let p = self.tabs[cur].doc.path.display().to_string();
+                    ctx.copy_text(p);
+                    self.tabs[cur].doc.status = lang.tr("Path penuh disalin.").to_string();
+                }
+            }
+            if open_hl {
+                self.hl_open = true;
+            }
+            if open_scratch {
+                self.scratch_open = true;
+            }
+            if toggle_analyze {
+                self.analyze_open = !self.analyze_open;
+            }
+            if range_open_menu {
+                self.range_open = true;
+            }
             // Baris tab (gulir mendatar bila banyak, tidak terpotong).
             // P1-15: klik-tengah tutup; drag reorder; klik kanan menu konteks
             // (tutup / pindah / rename / salin path / buka folder).

@@ -61,8 +61,11 @@ impl<R: std::io::Read> WideLineReader<R> {
                     }
                     i += 2;
                 }
-                // No newline: all pending minus a possible half unit belongs here.
-                let keep_to = self.pending.len().saturating_sub(1).min(self.pending.len());
+                // No newline: every COMPLETE unit belongs to this line; only
+                // a trailing half unit (odd length) is carried. (Was len-1
+                // always: with an even length one byte was carried, which
+                // shifted unit pairing by one for the rest of the file.)
+                let keep_to = self.pending.len() - (self.pending.len() % 2);
                 buf.extend_from_slice(&self.pending[..keep_to]);
                 consumed += keep_to as u64;
                 self.pending.drain(..keep_to);
@@ -119,6 +122,39 @@ mod tests {
         assert_eq!(buf, b"b\x00\n\x00");
         buf.clear();
         assert_eq!(r.read_line(&mut buf), 0);
+    }
+
+    /// Lines longer than the 64 KiB read chunk (and odd BufReader sizes)
+    /// must keep unit alignment: every line round-trips, count is exact.
+    #[test]
+    fn long_lines_across_many_chunks_stay_aligned() {
+        for le in [true, false] {
+            let mut bytes = Vec::new();
+            let mut want = Vec::new();
+            for i in 0..40u32 {
+                let len = if i % 5 == 0 { 70_000 + i as usize } else { 10 + i as usize };
+                let s: String = std::iter::repeat_n('x', len).collect::<String>() + &format!(" #{}", i);
+                want.push(s.clone());
+                for u in (s + "\n").encode_utf16() {
+                    let b = if le { u.to_le_bytes() } else { u.to_be_bytes() };
+                    bytes.extend_from_slice(&b);
+                }
+            }
+            for cap in [7usize, 4096, 1 << 20] {
+                let mut r = WideLineReader::new(std::io::BufReader::with_capacity(cap, &bytes[..]), le);
+                let mut got = Vec::new();
+                let mut buf = Vec::new();
+                while r.read_line(&mut buf) > 0 {
+                    let units: Vec<u16> = buf
+                        .as_chunks::<2>().0.iter()
+                        .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
+                        .collect();
+                    got.push(String::from_utf16_lossy(&units).trim_end_matches('\n').to_string());
+                    buf.clear();
+                }
+                assert_eq!(got, want, "le={} cap={}", le, cap);
+            }
+        }
     }
 
     #[test]

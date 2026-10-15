@@ -132,23 +132,20 @@ fn build_scalar(data: &[u8], encoding: Encoding, bom_len: usize) -> SparseIndex 
             }
         }
     } else {
-        let mut pos = bom_len;
-        while pos < data.len() {
-            if data[pos] == b'\n' {
-                line += 1;
-                let next = (pos + 1) as u64;
-                // Don't create a checkpoint for an empty trailing line past EOF;
-                // it will be trimmed below. Still track for progress.
-                if (pos + 1) < data.len()
-                    && (line - last_cp_line >= CHECKPOINT_LINES
-                        || next - last_cp_byte >= CHECKPOINT_BYTES)
-                {
-                    checkpoints.push((line, next));
-                    last_cp_line = line;
-                    last_cp_byte = next;
-                }
+        for r in memchr::memchr_iter(b'\n', &data[bom_len..]) {
+            let pos = bom_len + r;
+            line += 1;
+            let next = (pos + 1) as u64;
+            // Don't create a checkpoint for an empty trailing line past EOF;
+            // it will be trimmed below.
+            if (pos + 1) < data.len()
+                && (line - last_cp_line >= CHECKPOINT_LINES
+                    || next - last_cp_byte >= CHECKPOINT_BYTES)
+            {
+                checkpoints.push((line, next));
+                last_cp_line = line;
+                last_cp_byte = next;
             }
-            pos += 1;
         }
         // Trim phantom trailing line when file ends with '\n'.
         if data.last() == Some(&b'\n') {
@@ -295,6 +292,218 @@ fn build_parallel_narrow(
     }
 }
 
+/// Streaming index progress: (new checkpoints, lines so far, progress 0..1).
+pub type ProgressFn<'a> = dyn FnMut(&[(u64, u64)], u64, f32) + 'a;
+
+/// Target bytes per chunk for the streaming (GUI) index build.
+pub const STREAM_CHUNK: usize = 16 * 1024 * 1024;
+
+/// Newlines + relative checkpoints of one line-aligned narrow chunk.
+/// The chunk start itself is recorded as checkpoint (rel line 1): it is a
+/// true line start, so lookups never scan across a chunk boundary.
+fn scan_chunk_narrow(data: &[u8], s: usize, e: usize) -> (u64, Vec<(u64, u64)>) {
+    let len = data.len() as u64;
+    let mut cps: Vec<(u64, u64)> = Vec::new();
+    if (s as u64) < len {
+        cps.push((1, s as u64));
+    }
+    let mut rel: u64 = 1;
+    let mut last_cp_line: u64 = 1;
+    let mut last_cp_byte: u64 = s as u64;
+    let mut nls: u64 = 0;
+    for r in memchr::memchr_iter(b'\n', &data[s..e]) {
+        let abs_next = (s + r + 1) as u64;
+        rel += 1;
+        nls += 1;
+        if abs_next < len
+            && (rel - last_cp_line >= CHECKPOINT_LINES || abs_next - last_cp_byte >= CHECKPOINT_BYTES)
+        {
+            cps.push((rel, abs_next));
+            last_cp_line = rel;
+            last_cp_byte = abs_next;
+        }
+    }
+    (nls, cps)
+}
+
+/// Streaming index build for the GUI: parallel (rayon) over line-aligned
+/// chunks that workers pull in file order, merged in order on the calling
+/// thread. `on_progress(new_checkpoints, lines_so_far, progress)` receives
+/// only the checkpoints added since the previous call (no full clones),
+/// at most every ~50 ms. Returns None when `should_stop` fired.
+/// Wide encodings run a sequential memchr scan with the same callbacks.
+pub fn build_streaming(
+    data: &[u8],
+    encoding: Encoding,
+    bom_len: usize,
+    should_stop: &(dyn Fn() -> bool + Sync),
+    on_progress: &mut ProgressFn,
+) -> Option<SparseIndex> {
+    use rayon::prelude::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    let len = data.len();
+    if len <= bom_len {
+        return Some(SparseIndex {
+            checkpoints: Vec::new(),
+            total_lines: 0,
+            total_bytes: len as u64,
+            complete: true,
+            progress: 1.0,
+        });
+    }
+    if encoding.is_wide() {
+        return build_wide_streaming(data, encoding == Encoding::Utf16Le, bom_len, should_stop, on_progress);
+    }
+    let mut bounds = vec![bom_len];
+    let mut pos = bom_len;
+    loop {
+        let raw = pos + STREAM_CHUNK;
+        if raw >= len {
+            break;
+        }
+        let next = memchr::memchr(b'\n', &data[raw..]).map(|r| raw + r + 1).unwrap_or(len);
+        if next >= len {
+            break;
+        }
+        bounds.push(next);
+        pos = next;
+    }
+    bounds.push(len);
+    let n = bounds.len() - 1;
+
+    let next_chunk = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let mut checkpoints: Vec<(u64, u64)> = vec![(1, bom_len as u64)];
+    let mut base: u64 = 1;
+    let mut total_nl: u64 = 0;
+    let mut merged = 0usize;
+    std::thread::scope(|sc| {
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, u64, Vec<(u64, u64)>)>();
+        let bounds = &bounds;
+        let next_chunk = &next_chunk;
+        let stop = &stop;
+        sc.spawn(move || {
+            let workers = rayon::current_num_threads().max(1);
+            (0..workers).into_par_iter().for_each(|_| loop {
+                if stop.load(Ordering::Relaxed) || should_stop() {
+                    stop.store(true, Ordering::Relaxed);
+                    return;
+                }
+                let i = next_chunk.fetch_add(1, Ordering::Relaxed);
+                if i >= n {
+                    return;
+                }
+                let (nls, cps) = scan_chunk_narrow(data, bounds[i], bounds[i + 1]);
+                if tx.send((i, nls, cps)).is_err() {
+                    stop.store(true, Ordering::Relaxed);
+                    return;
+                }
+            });
+            drop(tx);
+        });
+        let mut parked: std::collections::BTreeMap<usize, (u64, Vec<(u64, u64)>)> =
+            std::collections::BTreeMap::new();
+        let mut sent_upto = 0usize;
+        let mut last = Instant::now();
+        for (i, nls, cps) in rx.iter() {
+            if should_stop() {
+                stop.store(true, Ordering::Relaxed);
+                break;
+            }
+            parked.insert(i, (nls, cps));
+            while let Some((nls, cps)) = parked.remove(&merged) {
+                for (rel, byte) in cps {
+                    let gline = base + rel - 1;
+                    if byte > checkpoints.last().map(|&(_, b)| b).unwrap_or(0) {
+                        checkpoints.push((gline, byte));
+                    }
+                }
+                base += nls;
+                total_nl += nls;
+                merged += 1;
+            }
+            if last.elapsed() >= Duration::from_millis(50) {
+                let done_bytes = bounds[merged] as f32;
+                on_progress(&checkpoints[sent_upto..], base, (done_bytes / len as f32).clamp(0.0, 1.0));
+                sent_upto = checkpoints.len();
+                last = Instant::now();
+            }
+        }
+        drop(rx);
+    });
+    if merged < n || should_stop() {
+        return None;
+    }
+    let total_lines = if data.last() == Some(&b'\n') { total_nl } else { total_nl + 1 };
+    Some(SparseIndex {
+        checkpoints,
+        total_lines,
+        total_bytes: len as u64,
+        complete: true,
+        progress: 1.0,
+    })
+}
+
+/// Sequential UTF-16 index (memchr on the 0x0A byte, then unit-alignment +
+/// pair check). Same checkpoint rule and progress callback as the narrow path.
+fn build_wide_streaming(
+    data: &[u8],
+    le: bool,
+    bom_len: usize,
+    should_stop: &(dyn Fn() -> bool + Sync),
+    on_progress: &mut ProgressFn,
+) -> Option<SparseIndex> {
+    use std::time::{Duration, Instant};
+    let len = data.len();
+    let mut checkpoints: Vec<(u64, u64)> = vec![(1, bom_len as u64)];
+    let mut line: u64 = 1;
+    let mut last_cp = (1u64, bom_len as u64);
+    let mut sent_upto = 0usize;
+    let mut last = Instant::now();
+    let mut ends_nl = false;
+    for (k, abs) in memchr::memchr_iter(0x0A, &data[bom_len..]).map(|r| bom_len + r).enumerate() {
+        // Unit start of this newline (LE: 0A 00 at even offset; BE: 00 0A).
+        let (unit, ok) = if le {
+            (abs, (abs - bom_len).is_multiple_of(2) && abs + 1 < len && data[abs + 1] == 0)
+        } else {
+            let u = abs.wrapping_sub(1);
+            (u, abs > bom_len && (u - bom_len).is_multiple_of(2) && data[u] == 0)
+        };
+        if !ok {
+            continue;
+        }
+        let next = (unit + 2) as u64;
+        line += 1;
+        ends_nl = next >= len as u64;
+        if next < len as u64
+            && (line - last_cp.0 >= CHECKPOINT_LINES || next - last_cp.1 >= CHECKPOINT_BYTES)
+        {
+            checkpoints.push((line, next));
+            last_cp = (line, next);
+        }
+        if k % 65536 == 0 {
+            if should_stop() {
+                return None;
+            }
+            if last.elapsed() >= Duration::from_millis(50) {
+                on_progress(&checkpoints[sent_upto..], line, (unit as f32 / len as f32).clamp(0.0, 1.0));
+                sent_upto = checkpoints.len();
+                last = Instant::now();
+            }
+        }
+    }
+    let total_lines = if ends_nl { line - 1 } else { line };
+    Some(SparseIndex {
+        checkpoints,
+        total_lines,
+        total_bytes: len as u64,
+        complete: true,
+        progress: 1.0,
+    })
+}
+
 fn ends_with_newline_wide(data: &[u8], le: bool) -> bool {
     if data.len() < 2 {
         return false;
@@ -365,20 +574,17 @@ fn byte_offset_of_line_inner(
         }
         None
     } else {
-        let mut i = byte as usize;
-        while i < data.len() {
-            if data[i] == b'\n' {
-                line += 1;
-                byte = (i + 1) as u64;
-                if line == target {
-                    // Past EOF means no such line.
-                    if (byte as usize) >= data.len() {
-                        return None;
-                    }
-                    return Some(byte);
+        let from = (byte as usize).min(data.len());
+        for r in memchr::memchr_iter(b'\n', &data[from..]) {
+            line += 1;
+            byte = (from + r + 1) as u64;
+            if line == target {
+                // Past EOF means no such line.
+                if (byte as usize) >= data.len() {
+                    return None;
                 }
+                return Some(byte);
             }
-            i += 1;
         }
         None
     }
@@ -433,14 +639,27 @@ pub fn line_end_offset(data: &[u8], start: u64, encoding: Encoding) -> u64 {
         }
         data.len() as u64
     } else {
-        let mut i = s;
-        while i < data.len() {
-            if data[i] == b'\n' {
-                return i as u64;
-            }
-            i += 1;
-        }
-        data.len() as u64
+        memchr::memchr(b'\n', &data[s..])
+            .map(|r| (s + r) as u64)
+            .unwrap_or(data.len() as u64)
+    }
+}
+
+/// Like [`line_end_offset`] but never scans past `start + max_scan`
+/// (display path: a 100 MB line costs a bounded scan, not 100 MB/frame).
+/// Returns (end, reached_true_end).
+pub fn line_end_bounded(data: &[u8], start: u64, encoding: Encoding, max_scan: usize) -> (u64, bool) {
+    let s = (start as usize).min(data.len());
+    if encoding.is_wide() {
+        let lim = s.saturating_add(max_scan).min(data.len());
+        let e = line_end_offset(&data[..lim], start, encoding);
+        let true_end = (e as usize) < lim || lim == data.len();
+        return (e, true_end);
+    }
+    let lim = s.saturating_add(max_scan).min(data.len());
+    match memchr::memchr(b'\n', &data[s..lim]) {
+        Some(r) => ((s + r) as u64, true),
+        None => (lim as u64, lim == data.len()),
     }
 }
 
@@ -465,12 +684,10 @@ pub fn snap_to_line_start(data: &[u8], pos: u64, encoding: Encoding, bom_len: us
         return start as u64;
     }
     if !encoding.is_wide() {
-        while p > start {
-            if data[p - 1] == b'\n' {
-                break;
-            }
-            p -= 1;
-        }
+        p = match memchr::memrchr(b'\n', &data[start..p]) {
+            Some(r) => start + r + 1,
+            None => start,
+        };
         p as u64
     } else {
         let le = encoding == Encoding::Utf16Le;
@@ -538,23 +755,59 @@ pub fn save_sidecar(
     size: u64,
     mtime: Option<SystemTime>,
 ) -> std::io::Result<()> {
+    save_sidecar_enc(sidecar, index, size, mtime, false)
+}
+
+/// Sidecar magic per newline width: narrow encodings share checkpoints,
+/// UTF-16 does not (a narrow sidecar must never load for a wide view).
+fn sidecar_magic(wide: bool) -> &'static str {
+    if wide {
+        SIDECAR_MAGIC_WIDE
+    } else {
+        SIDECAR_MAGIC
+    }
+}
+
+const SIDECAR_MAGIC_WIDE: &str = "ASISIDXW";
+
+pub fn save_sidecar_enc(
+    sidecar: &Path,
+    index: &SparseIndex,
+    size: u64,
+    mtime: Option<SystemTime>,
+    wide: bool,
+) -> std::io::Result<()> {
     use std::fmt::Write as _;
     let (s, n) = mtime_key(mtime);
     let mut out = String::new();
-    let _ = writeln!(out, "{}", SIDECAR_MAGIC);
+    let _ = writeln!(out, "{}", sidecar_magic(wide));
     let _ = writeln!(out, "{} {} {}", size, s, n);
     let _ = writeln!(out, "{} {}", index.total_lines, index.total_bytes);
     for (l, b) in &index.checkpoints {
         let _ = writeln!(out, "{} {}", l, b);
     }
-    std::fs::write(sidecar, out)
+    // Atomic: write a temp file then rename (a torn write never loads).
+    let tmp = sidecar.with_extension("asisidx.tmp");
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, sidecar).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// Load sidecar only if size+mtime match. Returns None on any mismatch.
 pub fn load_sidecar(sidecar: &Path, size: u64, mtime: Option<SystemTime>) -> Option<SparseIndex> {
+    load_sidecar_enc(sidecar, size, mtime, false)
+}
+
+pub fn load_sidecar_enc(
+    sidecar: &Path,
+    size: u64,
+    mtime: Option<SystemTime>,
+    wide: bool,
+) -> Option<SparseIndex> {
     let text = std::fs::read_to_string(sidecar).ok()?;
     let mut lines = text.lines();
-    if lines.next()? != SIDECAR_MAGIC {
+    if lines.next()? != sidecar_magic(wide) {
         return None;
     }
     let header: Vec<&str> = lines.next()?.split_whitespace().collect();
@@ -695,5 +948,53 @@ mod tests {
         assert_eq!(a.total_lines, b.total_lines);
         assert_eq!(a.checkpoints, b.checkpoints);
         check(&big, 0);
+    }
+
+    /// Streaming GUI index: same totals as the scalar oracle, every
+    /// checkpoint resolves to a true line start, deltas rebuild the list.
+    #[test]
+    fn streaming_matches_scalar_totals() {
+        fn check(data: &[u8], enc: Encoding, bom: usize) {
+            let oracle = build_scalar(data, enc, bom);
+            let mut seen: Vec<(u64, u64)> = Vec::new();
+            let got = build_streaming(data, enc, bom, &|| false, &mut |d, _, _| seen.extend_from_slice(d))
+                .expect("not cancelled");
+            assert_eq!(got.total_lines, oracle.total_lines, "len={} enc={:?}", data.len(), enc);
+            assert!(got.checkpoints.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1));
+            for &(l, b) in &got.checkpoints {
+                assert_eq!(byte_offset_of_line(data, &oracle.checkpoints, l, enc, bom), Some(b), "line {}", l);
+            }
+            // Deltas are a prefix of the final list.
+            assert_eq!(&got.checkpoints[..seen.len()], &seen[..]);
+        }
+        for d in [&b""[..], b"\n", b"a\nb\n", b"a\nb", b"x"] {
+            check(d, Encoding::Utf8, 0);
+        }
+        let mut big = Vec::new();
+        for i in 0..800_000u64 {
+            big.extend_from_slice(format!("2026-10-15 INFO id={} {}\n", i, "p".repeat((i % 90) as usize)).as_bytes());
+        }
+        big.extend_from_slice(b"tail no newline");
+        assert!(big.len() > STREAM_CHUNK * 2);
+        check(&big, Encoding::Utf8, 0);
+        // UTF-16 LE/BE with BOM, incl. chars whose bytes contain 0x0A.
+        for le in [true, false] {
+            let mut w: Vec<u8> = if le { vec![0xFF, 0xFE] } else { vec![0xFE, 0xFF] };
+            for i in 0..5000 {
+                let s = format!("baris {} \u{010A}\u{0A0A} ok\r\n", i);
+                for u in s.encode_utf16() {
+                    let b = if le { u.to_le_bytes() } else { u.to_be_bytes() };
+                    w.extend_from_slice(&b);
+                }
+            }
+            let enc = if le { Encoding::Utf16Le } else { Encoding::Utf16Be };
+            let got = build_streaming(&w, enc, 2, &|| false, &mut |_, _, _| {}).unwrap();
+            assert_eq!(got.total_lines, 5000);
+            for &(l, b) in &got.checkpoints {
+                assert_eq!(byte_offset_of_line(&w, &got.checkpoints[..1], l, enc, 2), Some(b));
+            }
+        }
+        // Cancellation returns None.
+        assert!(build_streaming(&big, Encoding::Utf8, 0, &|| true, &mut |_, _, _| {}).is_none());
     }
 }

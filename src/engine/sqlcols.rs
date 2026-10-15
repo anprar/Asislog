@@ -47,6 +47,11 @@ pub fn parse_sql_cols<'a>(line: &'a str) -> Option<SqlCols<'a>> {
             }
             split_pos = i;
         }
+        // Multi-byte text inside the 19-byte prefix (e.g. "1234-…é"): not a
+        // timestamp, and slicing there would panic.
+        if !trimmed.is_char_boundary(split_pos) {
+            return None;
+        }
         let ts = &trimmed[..split_pos];
         let rest = trimmed[split_pos..].trim_start();
         (ts, rest)

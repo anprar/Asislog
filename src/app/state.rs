@@ -126,6 +126,9 @@ pub struct AsisLogApp {
     /// Agregasi Top-N (C-C1).
     pub(crate) top_n_open: bool,
     pub(crate) top_n_results: Vec<(String, usize)>,
+    /// Background exact Top-N (whole file) + its status note.
+    pub(crate) top_n_job: Option<TopNJob>,
+    pub(crate) top_n_note: String,
     /// Mode Hex Peek file biner (C-C5).
     pub(crate) hex_peek_open: bool,
     /// Panel Analisis: parser + SQL-lite + gabung multi-log.
@@ -185,6 +188,7 @@ pub(crate) enum ConfirmAction {
     ClearRecent,
 }
 
+#[allow(dead_code)] // Indonesian-default shorthands (callers use *_in(lang))
 impl ConfirmAction {
     pub(crate) fn title(&self) -> &'static str {
         self.title_in(Lang::Id)
@@ -299,9 +303,12 @@ impl AsisLogApp {
             hist_panel_open: false,
             top_n_open: false,
             top_n_results: Vec::new(),
+            top_n_job: None,
+            top_n_note: String::new(),
             hex_peek_open: false,
             analyze_open: false,
-            analyze: crate::app::ui_analyze::AnalyzePanel::new(
+            analyze: crate::app::ui_analyze::AnalyzePanel::new_with_tz(
+                cfg.ref_tz_offset_min,
                 cfg.parsers.clone(),
                 cfg.active_parser.clone(),
                 cfg.custom_cols.clone(),
@@ -510,6 +517,7 @@ impl AsisLogApp {
               active_parser: self.analyze.active_name.clone(),
               custom_cols: self.analyze.custom_cols(),
               sql_history: self.analyze.sql_history.clone(),
+              ref_tz_offset_min: crate::engine::formats::reference_offset(),
           };
         if let Err(e) = crate::store::save(&cfg) {
             self.global_status = e;
@@ -569,6 +577,7 @@ impl AsisLogApp {
                 range: t.range_applied.clone(),
                 archive: t.archive_src.as_ref().map(|p| p.display().to_string()),
                 alias: t.alias.clone(),
+                syntax: Some(t.doc.lang_sel.key().to_string()),
             })
             .collect();
         let s = Session { tabs, current: self.current, tema: Some(self.tema.key().to_string()) };
@@ -762,6 +771,11 @@ impl AsisLogApp {
                     tab.temp_path = temp;
                     tab.archive_src = archive;
                     tab.alias = st.alias.clone().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+                    if let Some(skey) = st.syntax.as_deref() {
+                        if let Some(sel) = crate::engine::langdet::LangSel::from_key(skey) {
+                            tab.doc.lang_sel = sel;
+                        }
+                    }
                     tab.search_text = st.search_text;
                     tab.regex_on = st.regex_on;
                     tab.case_sensitive = st.case_sensitive;

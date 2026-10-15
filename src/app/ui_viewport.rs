@@ -33,34 +33,86 @@ impl AsisLogApp {
         let session_after = false;
         // ---- viewport utama: memakai seluruh sisa tinggi CentralPanel ----
         egui::CentralPanel::default().show(ctx, |ui| {
+            // Ukur panel SEBELUM alokasi apa pun. Setelah konten digambar,
+            // `ui.max_rect()` ikut memuai mengikuti konten (bisa ratusan px
+            // di luar panel) — memakainya untuk baris aksi membuat tombol
+            // tergambar di ATAS daftar log, dan indikator melayang di tengah.
+            let panel = ui.max_rect();
+            let avail = panel.size();
             let rh = self.row_h();
             let rules = self.hl_compiled.clone();
             let sql_cols_enabled = self.sql_cols_enabled;
             let wrap_on = self.tabs[cur_idx].word_wrap;
             let dark = self.tema_state.1;
+            // `/` mungkin ditekan frame ini; baris QuickFind harus sudah
+            // kebagian ruang sejak frame pertama muncul (bukan satu frame
+            // menimpa baris aksi).
+            let slash_now = !field_focused && !dialog_open && !self.palette_open
+                && ctx.input(|i| {
+                    i.key_pressed(egui::Key::Slash)
+                        && (!i.modifiers.any() || i.modifiers.shift_only())
+                });
+            let qf_open_now = self.tabs[cur_idx].qf_open || slash_now;
             let mut toggle_wrap = false;
             let mut clear_sel = false;
             let mut select_all = false;
             let mut copy_sel = false;
             let mut qf_open_new = false;
             let mut qf_dir: Option<bool> = None;
-            // Ukur sekali di awal: tinggi log = sisa panel dikurangi baris aksi.
-            let avail = ui.available_size();
+            // --- Semua rect dihitung EKSPLISIT dari `panel`. Tidak ada satu
+            //     pun yang ditempatkan lewat kursor UI: begitu daftar log
+            //     digambar, kursor sudah berada jauh di bawah panel dan
+            //     tidak lagi mewakili posisi yang kita inginkan. ---
             let action_h = 30.0;
-            let log_h = (avail.y - action_h).max(60.0);
+            let qf_h = if qf_open_now { 26.0 } else { 0.0 };
+            let action_rect = egui::Rect::from_min_max(
+                egui::pos2(panel.left(), panel.bottom() - action_h),
+                panel.max,
+            );
+            let qf_rect = egui::Rect::from_min_max(
+                egui::pos2(panel.left(), action_rect.top() - qf_h),
+                egui::pos2(panel.right(), action_rect.top()),
+            );
+            let hbar_h = if wrap_on { 0.0 } else { 14.0 };
+            // Tinggi log = sisa panel di atas baris aksi (dan QuickFind bila
+            // terbuka). Bila Lipat mati, sisakan 14px di bawah daftar untuk
+            // lajur geser mendatar buatan sendiri (satu-satunya scrollbar
+            // mendatar).
+            let log_h = (qf_rect.top() - panel.top()).max(60.0);
+            let list_h = (log_h - hbar_h).max(60.0);
             let tab = &mut self.tabs[cur_idx];
             let total_rows = tab.total_view_rows();
-            let visible = ((log_h / rh).floor() as u64).clamp(10, 400);
+            // Tinggi baris RIIL = ukuran font + jarak antar baris. `row_h()`
+            // hanyalah perkiraan; memakainya membuat jumlah baris melebihi
+            // tinggi daftar sehingga baris meluber dan bilah geser terdorong
+            // keluar panel. Nilai riil diukur `vertical_rows` tiap frame.
+            let pitch = ROW_PITCH.with(|p| p.get());
+            let pitch = if pitch > 1.0 {
+                pitch
+            } else {
+                rh + ui.spacing().item_spacing.y
+            };
+            let visible = ((list_h / pitch).floor() as u64).clamp(1, 400);
             tab.last_visible = visible;
 
             // Wheel: gulir per baris — hanya bila tidak ada dialog/palet dan
             // kursor berada di viewport. Sengaja baca RAW delta saja:
             // smooth_scroll_delta adalah gema meluruh dari event yang sama
             // (memakainya juga = scroll ganda / hanyut tanpa input).
-            let mouse_in_viewport = ui.rect_contains_pointer(ui.max_rect());
+            let mouse_in_viewport = ui.rect_contains_pointer(panel);
             if !field_focused && !dialog_open && !self.palette_open && mouse_in_viewport {
+                // Geser mendatar: wheel horizontal (trackpad) atau Shift+wheel.
+                // Hanya berguna saat Lipat mati (baris panjang).
+                if !wrap_on {
+                    let (dx, shift) = ctx.input(|i| (i.raw_scroll_delta.x, i.modifiers.shift));
+                    let hdelta = if dx != 0.0 { dx } else if shift { ctx.input(|i| i.raw_scroll_delta.y) } else { 0.0 };
+                    if hdelta != 0.0 {
+                        let max_h = (tab.h_content_w - 400.0).max(0.0);
+                        tab.h_scroll = (tab.h_scroll - hdelta).clamp(0.0, max_h);
+                    }
+                }
                 let delta_y = ctx.input(|i| i.raw_scroll_delta.y);
-                if delta_y != 0.0 {
+                if delta_y != 0.0 && !ctx.input(|i| i.modifiers.shift) {
                     let step = ((delta_y.abs() / 20.0).ceil() as u64).clamp(1, 50);
                     if delta_y < 0.0 {
                         tab.top_row = (tab.top_row + step).min(total_rows.saturating_sub(1));
@@ -75,8 +127,12 @@ impl AsisLogApp {
                     }
                 }
             }
+            // Paging step: wrapped rows vary in height, so page by the rows
+            // that were fully visible last frame (no unseen line skipped).
+            let page = if wrap_on { tab.wrap_fit.clamp(1, visible) } else { visible };
             // Keyboard atas/bawah PgUp/PgDn + wrap/selection/quickfind keys.
-            if !field_focused && !dialog_open && !tab.qf_open {
+            // (QuickFind open but unfocused: arrows still scroll the log.)
+            if !field_focused && !dialog_open {
                 if ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
                     tab.top_row = (tab.top_row + 1).min(total_rows.saturating_sub(1));
                     if tab.doc.follow && tab.top_row + visible >= total_rows.saturating_sub(2) {
@@ -88,20 +144,20 @@ impl AsisLogApp {
                     tab.doc.stick_bottom = false;
                 }
                 if ctx.input(|i| i.key_pressed(egui::Key::PageDown)) {
-                    tab.top_row = (tab.top_row + visible).min(total_rows.saturating_sub(1));
+                    tab.top_row = (tab.top_row + page).min(total_rows.saturating_sub(1));
                 }
                 if ctx.input(|i| i.key_pressed(egui::Key::PageUp)) {
-                    tab.top_row = tab.top_row.saturating_sub(visible);
+                    tab.top_row = tab.top_row.saturating_sub(page);
                     tab.doc.stick_bottom = false;
                 }
                 if go_page_down {
-                    tab.top_row = (tab.top_row + visible).min(total_rows.saturating_sub(1));
+                    tab.top_row = (tab.top_row + page).min(total_rows.saturating_sub(1));
                     if tab.doc.follow && tab.top_row + visible >= total_rows.saturating_sub(2) {
                         tab.doc.stick_bottom = true;
                     }
                 }
                 if go_page_up {
-                    tab.top_row = tab.top_row.saturating_sub(visible);
+                    tab.top_row = tab.top_row.saturating_sub(page);
                     tab.doc.stick_bottom = false;
                 }
                 if go_home_plain {
@@ -128,12 +184,16 @@ impl AsisLogApp {
                 if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && tab.sel_has_any() {
                     clear_sel = true;
                 }
-                // P0-2: Ctrl+C / Ctrl+Insert salin seleksi.
+                // P0-2: Ctrl+C / Ctrl+Insert / Ctrl+X salin seleksi.
+                // egui-winit turns these into `Event::Copy` / `Event::Cut`
+                // and never reports Key::C as pressed — listening only for
+                // the key meant Ctrl+C silently did nothing in the real app.
                 let ctrl_copy = ctx.input(|i| {
-                    i.modifiers.ctrl
-                        && !i.modifiers.shift
-                        && !i.modifiers.alt
-                        && (i.key_pressed(egui::Key::C) || i.key_pressed(egui::Key::Insert))
+                    i.events.iter().any(|e| matches!(e, egui::Event::Copy | egui::Event::Cut))
+                        || (i.modifiers.ctrl
+                            && !i.modifiers.shift
+                            && !i.modifiers.alt
+                            && (i.key_pressed(egui::Key::C) || i.key_pressed(egui::Key::Insert)))
                 });
                 if ctrl_copy && tab.sel_has_any() {
                     copy_sel = true;
@@ -160,6 +220,7 @@ impl AsisLogApp {
                     tab.doc.line_count_estimate()
                 };
                 tab.sel_anchor = Some(1);
+                tab.sel_cols = None;
                 tab.sel_active = Some(total_lines_now.max(1));
                 tab.sel_portion = None;
                 tab.sel_extra.clear();
@@ -248,52 +309,172 @@ impl AsisLogApp {
             // Cakupan aktif (P1-12: baris di luar cakupan dirender redup).
             let scope = tab.scope;
             // Area log setinggi log_h persis (kolom daftar + strip + slider).
-            // Diberikan koordinat absolut pasti agar kolom strip dan scrollbar
-            // TETAP kokoh menempel di batas kanan jendela (tidak pernah bergeser,
-            // tidak pernah mengecil ketika teks baris pendek, dan tidak terdorong
-            // keluar ketika teks baris panjang).
+            // Koordinat ABSOLIS dari `panel`, bukan lewat kursor UI: kolom
+            // strip dan bilah kanan harus selalu menempel di batas kanan
+            // jendela — tidak pernah bergeser, tidak pernah mengecil ketika
+            // teks baris pendek, dan tidak terdorong keluar ketika teks
+            // baris panjang.
             let total_w = avail.x.max(200.0);
-            let (area_rect, _) = ui.allocate_exact_size(
+            let area_rect = egui::Rect::from_min_size(
+                egui::pos2(panel.left(), panel.top()),
                 egui::vec2(total_w, log_h),
-                egui::Sense::hover(),
             );
 
-            let strip_w = 12.0;
-            let bar_w = 32.0;
-            let right_w = strip_w + bar_w;
+            // Kolom kanan gaya minimap UltraEdit: strip peta 16px + bilah
+            // 28px, celah tepi 6px agar tidak mepet, divider 1px.
+            let edge_gap = 6.0;
+            let gap_mid = 4.0;
+            let strip_w = 16.0;
+            let bar_w = 28.0;
+            let right_w = strip_w + gap_mid + bar_w + edge_gap;
             let list_w = (area_rect.width() - right_w).max(120.0);
 
-            let list_rect = egui::Rect::from_min_size(area_rect.min, egui::vec2(list_w, log_h));
+            let list_rect = egui::Rect::from_min_size(area_rect.min, egui::vec2(list_w, list_h));
+            // Lajur geser: slot tetap DI BAWAH daftar (bukan lewat kursor,
+            // yang posisinya bergantung pada tinggi konten yang baru digambar).
+            let hbar_rect = egui::Rect::from_min_size(
+                egui::pos2(area_rect.left(), list_rect.bottom()),
+                egui::vec2(list_w, hbar_h),
+            );
             let strip_rect = egui::Rect::from_min_size(
                 egui::pos2(area_rect.right() - right_w, area_rect.top()),
                 egui::vec2(strip_w, log_h),
             );
             let bar_rect = egui::Rect::from_min_size(
-                egui::pos2(area_rect.right() - bar_w, area_rect.top()),
+                egui::pos2(area_rect.right() - bar_w - edge_gap, area_rect.top()),
                 egui::vec2(bar_w, log_h),
             );
 
-            // 1. Kolom daftar log: wrap mematikan gulir mendatar, teks melipat ke bawah
-            ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
+            // 1. Kolom daftar log.
+            //    Lipat ON  : teks melipat ke lebar jendela (tanpa geser).
+            //    Lipat OFF : konten digeser sendiri lewat `h_scroll` dan
+            //                 digambar lajur geser di bawah (tanpa ScrollArea
+            //                 agar klik/drag/double-click baris tetap lewat
+            //                 ke seleksi seperti biasa).
+            let h_scroll = if wrap_on { 0.0 } else { tab.h_scroll.max(0.0) };
+            let content_rect = egui::Rect::from_min_size(
+                egui::pos2(list_rect.left() - h_scroll, list_rect.top()),
+                egui::vec2(list_w, list_h),
+            );
+            let mut measured_w = 0.0f32;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
                 ui.set_clip_rect(list_rect);
-                if wrap_on {
-                    vertical_rows(
-                        ui, tab, &rows, cur_hit_line, digits, dark, &rules,
-                        sql_cols_enabled, lang, scope, Some(list_w),
-                    );
-                } else {
-                    egui::ScrollArea::horizontal()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            vertical_rows(
-                                ui, tab, &rows, cur_hit_line, digits, dark, &rules,
-                                sql_cols_enabled, lang, scope, None,
-                            );
-                        });
+                // Resolve once per frame (cached by Doc); both wrap branches share it.
+                let syntax_lang = tab.doc.effective_lang();
+                let (w, pitch, fit) = vertical_rows(
+                    ui, tab, &rows, cur_hit_line, digits, dark, &rules,
+                    sql_cols_enabled, lang, scope, if wrap_on { Some(list_w) } else { None },
+                    syntax_lang,
+                );
+                // Wrapped rows have different heights: page by the rows that
+                // were FULLY visible this frame (never skip unseen lines).
+                tab.wrap_fit = fit;
+                measured_w = w + h_scroll;
+                if pitch > 1.0 {
+                    ROW_PITCH.with(|p| p.set(pitch));
                 }
             });
+            // Kunci lebar konten di frame ini untuk underpinning lajur geser.
+            if measured_w > 0.0 {
+                tab.h_content_w = measured_w;
+            }
+            // Clamp offset setelah pengukuran (konten baru bisa lebih lebar
+            // setelah geser ke kiri; makin ke kanan tidak pernah melebihi).
+            if !wrap_on {
+                let max_scroll = (tab.h_content_w - list_w).max(0.0);
+                tab.h_scroll = tab.h_scroll.clamp(0.0, max_scroll);
+            } else {
+                tab.h_scroll = 0.0;
+            }
 
-            // 2. Strip peta: klik = lompat ke posisi file (selalu tertambat di kanan)
+            // Lajur geser mendatar (hanya saat Lipat mati & konten lebih
+            // lebar). Sama seperti bilah vertikal: klik trek = satu halaman,
+            // drag thumb = geser bebas, hover = info posisi. Tak pernah
+            // menimpa baris log — punya slot sendiri di bawah daftar.
+            if hbar_h > 0.0 {
+              ui.scope_builder(egui::UiBuilder::new().max_rect(hbar_rect), |ui| {
+                let content_w = tab.h_content_w;
+                let overflow = content_w - list_w;
+                let (rect, resp) = ui.allocate_exact_size(
+                    egui::vec2(list_w, hbar_h),
+                    egui::Sense::click_and_drag(),
+                );
+                let painter = ui.painter_at(rect);
+                painter.rect_filled(
+                    rect,
+                    3.0,
+                    if dark {
+                        egui::Color32::from_gray(30)
+                    } else {
+                        egui::Color32::from_gray(226)
+                    },
+                );
+                if overflow > 1.0 {
+                    let pad = 2.0;
+                    let track_w = (rect.width() - pad * 2.0).max(1.0);
+                    let ratio = (list_w / content_w).clamp(0.02, 1.0);
+                    let thumb_w = ((track_w * ratio).max(28.0)).min(track_w);
+                    let max_scroll = overflow.max(1.0);
+                    let frac = (tab.h_scroll / max_scroll).clamp(0.0, 1.0);
+                    let thumb_x = rect.left() + pad + (track_w - thumb_w) * frac;
+                    let thumb = egui::Rect::from_min_size(
+                        egui::pos2(thumb_x, rect.top() + 2.0),
+                        egui::vec2(thumb_w, (rect.height() - 4.0).max(4.0)),
+                    );
+                    painter.rect_filled(
+                        thumb,
+                        3.0,
+                        if dark {
+                            egui::Color32::from_gray(120)
+                        } else {
+                            egui::Color32::from_gray(140)
+                        },
+                    );
+                    if resp.clicked() {
+                        // Klik thumb = mulai drag; klik trek = satu halaman.
+                        let origin = ctx.input(|i| i.pointer.press_origin());
+                        let on_thumb = origin.map(|p| thumb.contains(p)).unwrap_or(false);
+                        if !on_thumb {
+                            let dir = if let Some(p) = resp.interact_pointer_pos() {
+                                if p.x < thumb.left() { -1.0 } else { 1.0 }
+                            } else {
+                                0.0
+                            };
+                            tab.h_scroll =
+                                (tab.h_scroll + dir * (list_w * 0.9)).clamp(0.0, max_scroll);
+                        }
+                    }
+                    if resp.dragged() {
+                        if let Some(p) = resp.interact_pointer_pos() {
+                            let rel = (p.x - rect.left() - pad - thumb_w * 0.5)
+                                .max(0.0)
+                                .min((track_w - thumb_w).max(0.0));
+                            tab.h_scroll = if (track_w - thumb_w) > 0.0 {
+                                rel / (track_w - thumb_w) * max_scroll
+                            } else {
+                                0.0
+                            };
+                            tab.h_scroll = tab.h_scroll.clamp(0.0, max_scroll);
+                        }
+                    }
+                    resp.on_hover_text(lang.f2("Geser mendatar: {} / {} px", format_count(tab.h_scroll as u64), format_count(content_w as u64)));
+                } else {
+                    painter.rect_filled(
+                        egui::Rect::from_min_size(
+                            egui::pos2(rect.left() + 2.0, rect.top() + 4.0),
+                            egui::vec2((rect.width() - 4.0).max(1.0), 5.0),
+                        ),
+                        2.0,
+                        if dark {
+                            egui::Color32::from_gray(52)
+                        } else {
+                            egui::Color32::from_gray(198)
+                        },
+                    );
+                }
+              });
+            }
+            // 3. Strip peta: klik = lompat ke posisi file (selalu tertambat di kanan)
             ui.scope_builder(egui::UiBuilder::new().max_rect(strip_rect), |ui| {
                 let (rect, resp) = ui.allocate_exact_size(
                     egui::vec2(strip_w, log_h),
@@ -365,15 +546,24 @@ impl AsisLogApp {
                         }
                     }
                 }
+                // Divider 1px di tepi kiri strip (pemisah daftar vs minimap).
+                painter.rect_filled(
+                    egui::Rect::from_min_size(
+                        egui::pos2(rect.left(), rect.top()),
+                        egui::vec2(1.0, rect.height()),
+                    ),
+                    0.0,
+                    if dark { egui::Color32::from_gray(60) } else { egui::Color32::from_gray(190) },
+                );
                 if total_rows > 0 {
                     let f = tab.top_row as f64 / total_rows as f64;
                     let y = rect.top() + (f.clamp(0.0, 1.0) as f32) * rect.height();
                     painter.rect_filled(
                         egui::Rect::from_min_size(
-                            egui::pos2(rect.left(), y - 1.0),
-                            egui::vec2(rect.width(), 2.0),
+                            egui::pos2(rect.left(), y - 1.5),
+                            egui::vec2(rect.width(), 3.0),
                         ),
-                        0.0,
+                        1.0,
                         if dark { egui::Color32::WHITE } else { egui::Color32::BLACK },
                     );
                 }
@@ -420,7 +610,7 @@ impl AsisLogApp {
                 }
             });
 
-            // 3. Bilah gulir kustom (selalu tertambat di ujung paling kanan)
+            // 3. Bilah gulir kustom (tertambat kanan + celah tepi, thumb jelas)
             ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
                 let track_h = (log_h - 28.0 * self.zoom).max(40.0);
                 let (rect, resp) = ui.allocate_exact_size(
@@ -430,16 +620,26 @@ impl AsisLogApp {
                 let painter = ui.painter_at(rect);
                 painter.rect_filled(
                     rect,
-                    4.0,
+                    6.0,
                     if dark {
                         egui::Color32::from_gray(38)
                     } else {
                         egui::Color32::from_gray(208)
                     },
                 );
+                // Bingkai trek tipis agar batas bilah terbaca (tidak menyatu).
+                painter.rect_stroke(
+                    rect,
+                    6.0,
+                    egui::Stroke::new(
+                        1.0_f32,
+                        if dark { egui::Color32::from_gray(70) } else { egui::Color32::from_gray(170) },
+                    ),
+                    egui::StrokeKind::Inside,
+                );
                 let total_f = total_rows.max(1) as f64;
                 let th = ((visible as f64 / total_f) * rect.height() as f64)
-                    .clamp(10.0, rect.height() as f64) as f32;
+                    .clamp(24.0, rect.height() as f64) as f32;
                 let top_f = if total_rows > 1 {
                     tab.top_row as f64 / (total_rows - 1) as f64
                 } else {
@@ -475,12 +675,23 @@ impl AsisLogApp {
                         }
                     }
                 }
-                resp.on_hover_text(lang.f3("Baris {} / {} · {}%", format_count(tab.top_row + 1), format_count(total_rows), format!("{:.0}", if total_rows > 0 {
+                // Tooltip jujur: posisi + sisa baris agar jelas sudah dasar/belum.
+                {
+                    let remain = total_rows.saturating_sub(tab.top_row + visible.min(total_rows));
+                    let pct = if total_rows > 0 {
                         tab.top_row as f64 / total_rows as f64 * 100.0
                     } else {
                         0.0
-                    })));
-                if icon_button(ui, Icon::ChevronDown, lang.tr("Ke akhir file (Ctrl+End)")).clicked() {
+                    };
+                    let tip = if remain == 0 {
+                        lang.f3("Baris {} / {} · {}% — sudah di dasar", format_count(tab.top_row + 1), format_count(total_rows), format!("{:.0}", pct))
+                    } else {
+                        lang.f4("Baris {} / {} · {}% — sisa {} baris", format_count(tab.top_row + 1), format_count(total_rows), format!("{:.0}", pct), format_count(remain))
+                    };
+                    resp.on_hover_text(tip);
+                }
+                ui.add_space(4.0);
+                if icon_button(ui, Icon::ChevronDown, lang.tr("Ke akhir file (Ctrl+End) — lompat ke dasar")).clicked() {
                     tab.top_row = total_rows.saturating_sub(visible);
                     tab.doc.stick_bottom = true;
                 }
@@ -491,7 +702,10 @@ impl AsisLogApp {
                 let mut close = false;
                 let mut next = false;
                 let mut prev = false;
-                ui.horizontal(|ui| {
+                // Slot di atas baris aksi — supaya baris QuickFind tak pernah
+                // menimpa tombol aksi bawah.
+                ui.scope_builder(egui::UiBuilder::new().max_rect(qf_rect), |qui| {
+                qui.horizontal(|ui| {
                     ui.label(lang.tr("Cari cepat:"));
                     let re = ui.add(
                         egui::TextEdit::singleline(&mut tab.qf_text)
@@ -534,6 +748,7 @@ impl AsisLogApp {
                         close = true;
                     }
                 });
+                });
                 if next {
                     tab.qf_find(true);
                 }
@@ -545,7 +760,9 @@ impl AsisLogApp {
                 }
             }
 
-            // Baris aksi bawah (setinggi action_h).
+            // Baris aksi bawah: TANPA ScrollArea (satu-satunya scrollbar
+            // mendatar milik daftar log). Dua rect eksplisit: kiri/tengah
+            // clipped bila sempit, kanan fixed penuh untuk indikator posisi.
             let tab = &mut self.tabs[cur_idx];
             let mut sql_toggle = false;
             let mut sql_next = sql_cols_enabled;
@@ -554,7 +771,45 @@ impl AsisLogApp {
             let mut open_folder = false;
             let mut open_ext = false;
             let mut copy_full_path = false;
-            ui.horizontal_wrapped(|ui| {
+            // Hitung status dasar sekali untuk indikator kanan.
+            let at_end = total_rows > 0 && tab.top_row + visible.min(total_rows.max(1)) >= total_rows;
+            let remain_rows = total_rows.saturating_sub(tab.top_row + visible.min(total_rows.max(1)));
+            let pos_pct = if total_rows > 0 {
+                (tab.top_row as f64 / total_rows as f64 * 100.0).clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+            // Kanan fixed: indikator posisi; kiri: tombol aksi. Keduanya di
+            // DALAM `action_rect` (baris paling bawah panel) — bukan
+            // `ui.max_rect()`, yang setelah konten digambar sudah memuai
+            // ratusan px ke bawah sehingga baris aksi tergambar menimpa
+            // baris log pertama dan indikator melayang di tengah layar.
+            let ind_w = 280.0f32.min((action_rect.width() * 0.45).max(120.0));
+            let ind_rect = egui::Rect::from_min_max(
+                egui::pos2(action_rect.right() - ind_w, action_rect.top()),
+                action_rect.max,
+            );
+            let left_rect = egui::Rect::from_min_max(
+                action_rect.min,
+                egui::pos2(
+                    (ind_rect.left() - 8.0).max(action_rect.left() + 60.0),
+                    action_rect.bottom(),
+                ),
+            );
+            VP_LAYOUT.with(|l| {
+                *l.borrow_mut() = Some(VpLayout {
+                    panel,
+                    list: list_rect,
+                    hbar: hbar_rect,
+                    qf: qf_rect,
+                    action: action_rect,
+                    ind: ind_rect,
+                    visible,
+                })
+            });
+            ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
+            ui.set_clip_rect(left_rect);
+            ui.horizontal(|ui| {
                 ui.label(lang.f1("Baris {}", tab.selected_line));
                 // P0-2: ringkasan multi-seleksi (non-kontigu).
                 let ranges = tab.sel_all_ranges();
@@ -567,15 +822,18 @@ impl AsisLogApp {
                     };
                     ui.label(info).on_hover_text(lang.tr("Ctrl+klik: tambah/hapus baris ke seleksi."));
                 }
-                // P0-1: toggle wrap di baris aksi.
-                if ui
+                ui.separator();
+                // P0-1: toggle wrap — diberi bingkai aktif + tooltip shortcut
+                // yang jelas, terpisah dari tombol lain via separator.
+                let wrap_resp = ui
                     .selectable_label(wrap_on, lang.tr("Lipat (W)"))
-                    .on_hover_text(lang.tr("Word wrap: baris panjang dilipat ke lebar jendela"))
-                    .clicked()
+                    .on_hover_text(lang.tr("Word wrap ON/OFF (W): baris panjang dilipat ke lebar jendela"));
+                if wrap_resp.clicked()
                 {
                     wrap_toggle = true;
                     wrap_next = !wrap_on;
                 }
+                ui.separator();
                 crate::ui::icons::menu_drop_down(ui, lang.tr("Salin"), |ui| {
                     if ui.button(lang.tr("Salin baris ini")).clicked() {
                         match tab.doc.copy_range_text(tab.selected_line, tab.selected_line) {
@@ -644,28 +902,57 @@ impl AsisLogApp {
                         ui.close();
                     }
                 });
-                // P1-9: integrasi OS di baris aksi.
-                if ui.button(lang.tr("Folder")).on_hover_text(lang.tr("Buka folder file ini di File Explorer")).clicked() {
-                    open_folder = true;
-                }
-                if ui.button(lang.tr("Buka di aplikasi")).on_hover_text(lang.tr("Buka file ini di aplikasi default OS")).clicked() {
-                    open_ext = true;
-                }
-                if ui.button(lang.tr("Path penuh")).on_hover_text(lang.tr("Salin path penuh file ini")).clicked() {
-                    copy_full_path = true;
-                }
+                // Integrasi OS dikelompokkan (sudah ada juga di menu File)
+                // agar baris aksi tetap muat tanpa perlu scroll kedua.
+                crate::ui::icons::menu_drop_down(ui, lang.tr("Berkas"), |ui| {
+                    if ui.button(lang.tr("Folder")).on_hover_text(lang.tr("Buka folder file ini di File Explorer")).clicked() {
+                        open_folder = true;
+                        ui.close();
+                    }
+                    if ui.button(lang.tr("Buka di aplikasi")).on_hover_text(lang.tr("Buka file ini di aplikasi default OS")).clicked() {
+                        open_ext = true;
+                        ui.close();
+                    }
+                    if ui.button(lang.tr("Path penuh")).on_hover_text(lang.tr("Salin path penuh file ini")).clicked() {
+                        copy_full_path = true;
+                        ui.close();
+                    }
+                });
                 ui.separator();
                 if ui.selectable_label(sql_cols_enabled, lang.tr("Kolom SQL")).on_hover_text(lang.tr("Tampilan Kolom SQL: pisahkan Timestamp / Sesi / Aksi / Kueri secara terstruktur")).clicked() {
                     sql_toggle = true;
                     sql_next = !sql_cols_enabled;
                 }
+                // Columnizer from the auto-detected log format (lnav/LogExpert).
+                let fmt_name = tab.log_format_idx().map(|i| crate::engine::formats::FORMATS[i].name);
+                let tip = match fmt_name {
+                    Some(n) => lang.f1("Tampilan kolom format terdeteksi: {}", n),
+                    None => lang.tr("Format log tidak dikenali (log4j, Tomcat, Apache/Nginx, syslog)").to_string(),
+                };
+                if ui
+                    .add_enabled(fmt_name.is_some(), egui::Button::selectable(tab.col_view, lang.tr("Kolom format")))
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    tab.col_view = !tab.col_view;
+                }
+            });
+            });
+            // Kanan fixed: indikator posisi yang jujur (Dasar / Sisa N).
+            // Selalu tampil penuh; tak pernah dipotong digits.
+            ui.scope_builder(egui::UiBuilder::new().max_rect(ind_rect), |ui| {
+                ui.set_clip_rect(ind_rect);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let pos = if total_rows > 0 {
-                        (tab.top_row as f64 / total_rows as f64 * 100.0).clamp(0.0, 100.0)
+                    if at_end {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(60, 200, 120),
+                            lang.f3("Dasar {}/{} · {}%", format_count(tab.top_row + 1), format_count(total_rows), format!("{:.0}", pos_pct)),
+                        ).on_hover_text(lang.tr("Sudah di dasar file — tidak ada celah tersisa"));
                     } else {
-                        0.0
-                    };
-                    ui.label(lang.f3("{}/{} · {}%", format_count(tab.top_row + 1), format_count(total_rows), format!("{:.0}", pos)));
+                        ui.label(
+                            lang.f4("Sisa {} · {}/{} · {}%", format_count(remain_rows), format_count(tab.top_row + 1), format_count(total_rows), format!("{:.0}", pos_pct)),
+                        ).on_hover_text(lang.tr("Belum di dasar — masih ada baris di bawah. Klik ▼ di bilah kanan untuk ke dasar."));
+                    }
                 });
             });
             if wrap_toggle {
@@ -705,16 +992,164 @@ impl AsisLogApp {
     }
 }
 
+/// Potongan layout viewport terakhir — dipakai tes regresi anti-tabrak
+/// (tes tidak bisa membaca rect dari dalam closure panel, jadi panel
+/// menyalinnya ke sini setiap frame). Field hanya dibaca dari `#[cfg(test)]`,
+/// jadi build rilis boleh diizinkan tidak membacanya.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+pub(crate) struct VpLayout {
+    pub panel: egui::Rect,
+    pub list: egui::Rect,
+    pub hbar: egui::Rect,
+    pub qf: egui::Rect,
+    pub action: egui::Rect,
+    pub ind: egui::Rect,
+    pub visible: u64,
+}
+
+thread_local! {
+    static VP_LAYOUT: std::cell::RefCell<Option<VpLayout>> =
+        const { std::cell::RefCell::new(None) };
+    /// Tinggi baris riil (ukuran font + jarak antar baris) yang terukur
+    /// `vertical_rows`. `row_h()` hanya perkiraan sehingga memakainya
+    /// langsung membuat jumlah baris melebihi tinggi daftar dan baris
+    /// meluber menimpa lajur geser. Dibaca sebelum menggambar, ditulis
+    /// sesudahnya — satu frame tertinggal (arahnya selalu konvergen).
+    static ROW_PITCH: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
+
 thread_local! {
     /// Sql-toggle pending dari dalam closure panel (dipakai sekali per frame).
     static SQL_PENDING: std::cell::RefCell<Option<(usize, bool)>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// Render daftar baris vertikal di dalam viewport (dipakai wrap & scroll).
+/// Fixed column width (chars) for a format field; None = not a column
+/// (the message-like field renders last, unconstrained).
+fn format_col_width(name: &str) -> Option<usize> {
+    Some(match name {
+        "ts" => 23,
+        "level" => 5,
+        "thread" => 16,
+        "logger" => 24,
+        "ip" => 15,
+        "method" => 6,
+        "status" => 3,
+        "bytes" => 7,
+        "host" => 12,
+        "app" => 12,
+        "pid" => 6,
+        "tid" => 4,
+        "msgid" => 8,
+        _ => return None,
+    })
+}
+
+/// Render the non-message fields of a parsed record as aligned, colored
+/// columns (long values keep their TAIL, e.g. the class of a logger).
+fn render_format_columns(ui: &mut egui::Ui, rec: &[(&'static str, &str)], dark: bool) {
+    for (k, v) in rec {
+        let Some(w) = format_col_width(k) else { continue };
+        let n = v.chars().count();
+        let shown: String = if n > w {
+            std::iter::once('…').chain(v.chars().skip(n - (w - 1))).collect()
+        } else {
+            format!("{:<w$}", v, w = w)
+        };
+        let color = match *k {
+            "ts" => viewer::time_color(dark),
+            "level" => viewer::color_for_theme(viewer::classify(v), dark),
+            "status" if v.starts_with('5') => egui::Color32::from_rgb(235, 80, 80),
+            "status" if v.starts_with('4') => egui::Color32::from_rgb(230, 170, 40),
+            "status" => egui::Color32::from_rgb(60, 200, 120),
+            "thread" | "host" | "ip" => egui::Color32::from_rgb(180, 150, 220),
+            "logger" | "app" | "method" => egui::Color32::from_rgb(100, 180, 240),
+            _ => viewer::gutter_color(dark),
+        };
+        ui.add(egui::Label::new(egui::RichText::new(shown).monospace().color(color)).selectable(false));
+    }
+}
+
+/// Editor-style drag selection, resolved once per frame against the row
+/// under the pointer (not the row that owns the egui drag):
+/// - same line as the origin  -> character portion of that line;
+/// - another line             -> line range with partial first/last line
+///   (`sel_cols`), so a multi-line INSERT block copies exactly;
+/// - pointer above/below the list -> auto-scroll one row per frame and
+///   extend to the edge row (blocks longer than the screen).
+fn resolve_drag_selection(
+    ctx: &egui::Context,
+    tab: &mut crate::app::tab::TabState,
+    rows: &[(u64, egui::Rect, egui::Rect, String)],
+    wrap_width: Option<f32>,
+) {
+    let Some((o_line, o_col)) = tab.drag_origin else { return };
+    let (down, pos) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.interact_pos()));
+    if !down {
+        tab.drag_origin = None;
+        return;
+    }
+    let (Some(pos), Some(first), Some(last)) = (pos, rows.first(), rows.last()) else { return };
+    // Drag threshold: the press alone must not wipe a click selection.
+    if let Some(o) = ctx.input(|i| i.pointer.press_origin()) {
+        if (pos - o).length() < 3.0 {
+            return;
+        }
+    }
+    let col_in = |p: egui::Pos2, text_rect: egui::Rect, disp: &str| -> u32 {
+        let fid = viewer::mono_font_id(ctx);
+        let line_wrap = wrap_width.map(|_| text_rect.width().max(60.0));
+        viewer::pos_to_col(ctx, &fid, disp, p - text_rect.min, line_wrap)
+    };
+    let (t_line, t_col) = if pos.y < first.1.top() {
+        // Above the list: scroll up, select to the start of the top row.
+        tab.top_row = tab.top_row.saturating_sub(1);
+        tab.doc.stick_bottom = false;
+        ctx.request_repaint();
+        (first.0, 0)
+    } else if pos.y > last.1.bottom() {
+        let total = tab.total_view_rows();
+        if tab.top_row + 1 < total {
+            tab.top_row += 1;
+        }
+        ctx.request_repaint();
+        (last.0, u32::MAX)
+    } else {
+        match rows.iter().find(|r| r.1.y_range().contains(pos.y)) {
+            Some((ln, _, trect, disp)) => (*ln, col_in(pos, *trect, disp)),
+            None => return, // in the spacing between two rows
+        }
+    };
+    if t_line == o_line {
+        if t_col != o_col {
+            tab.sel_portion = Some((o_line, o_col.min(t_col), o_col.max(t_col)));
+            tab.sel_anchor = Some(o_line);
+            tab.sel_active = Some(o_line);
+            tab.sel_cols = None;
+            tab.sel_extra.clear();
+            tab.selected_line = o_line;
+        }
+        return;
+    }
+    tab.sel_portion = None;
+    tab.sel_extra.clear();
+    tab.sel_anchor = Some(o_line);
+    tab.sel_active = Some(t_line);
+    tab.sel_cols = Some((o_col, t_col));
+    tab.selected_line = t_line;
+}
+
+/// Render daftar baris vertikal di dalam viewport (dipakai wrap & geser).
 /// P0-2: klik = seleksi, drag = rentang, double-click = pilih kata;
 /// P1-12: baris di luar cakupan pencarian dirender redup.
+/// Mengembalikan `(lebar konten terukur, tinggi-pitch baris riil)`.
+/// Lebar dipakai underpinning lajur geser mendatar (thumb-nya); pitch
+/// (tinggi baris + jarak antar baris) dipakai frame BERIKUTNYA untuk
+/// menghitung `visible` — `row_h()` hanya perkiraan sehingga memakainya
+/// langsung membuat baris meluber menimpa lajur geser.
 #[allow(clippy::too_many_arguments)]
+#[must_use]
 fn vertical_rows(
     ui: &mut egui::Ui,
     tab: &mut crate::app::tab::TabState,
@@ -727,28 +1162,64 @@ fn vertical_rows(
     lang: crate::i18n::Lang,
     scope: Option<(u64, u64)>,
     wrap_width: Option<f32>,
-) {
+    syntax_lang: crate::engine::langdet::SourceLang,
+) -> (f32, f32, u64) {
     let ctx = ui.ctx().clone();
+    let mut max_right = 0.0f32;
+    // Rows touch (no item spacing): selection blocks have no gaps; the
+    // frame's 1px vertical margin keeps lines readable.
+    let spacing_y = 0.0f32;
+    let mut row_pitch = 0.0f32;
+    // Rows whose bottom lies inside the clip rect (fully visible).
+    let clip_bottom = ui.clip_rect().bottom();
+    let mut fit_rows = 0u64;
     ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = spacing_y;
+        // AsisLog owns selection (by LINE NUMBER). egui's built-in label
+        // text selection is keyed by widget position on screen, so it
+        // stayed glued to the screen rows while the log scrolled beneath
+        // it ("block ikut pindah"). Off for every label in the viewport.
+        ui.style_mut().interaction.selectable_labels = false;
         let hover_old = tab.hover_line;
         let mut hover_new = None;
+        // (line, row rect, text rect, displayed text) for drag resolution.
+        let mut row_geo: Vec<(u64, egui::Rect, egui::Rect, String)> = Vec::with_capacity(rows.len());
+        // Columnizer: detected format (record lines split into columns;
+        // continuation lines such as stack traces render as plain text).
+        let col_fmt: Option<&'static crate::engine::formats::LogFormat> = if tab.col_view {
+            tab.log_format_idx().map(|i| &crate::engine::formats::FORMATS[i])
+        } else {
+            None
+        };
         for (_r, ln, txt) in rows {
             let ln = *ln;
             let disp = tab.display_cached(ln, txt);
             let kind = viewer::classify(&disp);
             let is_current = Some(ln) == cur_hit_line;
             let in_sel = tab.sel_contains(ln);
-            let has_portion = tab.sel_portion.map(|(l, cs, ce)| l == ln && cs != ce).unwrap_or(false);
-            let portion_arg = if has_portion {
+            // Editor-style multi-line drag: first/last line partially
+            // selected (from/to the drag columns), middle lines full.
+            let stream_part = tab.sel_stream_cols(ln);
+            let has_portion = stream_part.is_some()
+                || tab.sel_portion.map(|(l, cs, ce)| l == ln && cs != ce).unwrap_or(false);
+            let portion_arg = if let Some(p) = stream_part {
+                Some(p)
+            } else if has_portion {
                 tab.sel_portion.map(|(_, cs, ce)| (cs, ce))
             } else {
                 None
             };
             let is_sel = !is_current && !has_portion && (ln == tab.selected_line || in_sel);
+            // A selected (blocked) line paints the SAME strong color as a
+            // partial text selection, across the full row width, with no
+            // gap between rows: a multi-line block reads as one block.
+            let is_block = in_sel && !has_portion && !is_current;
             // P1-12: di luar cakupan pencarian = redup ekstra.
             let out_scope = scope.map(|(a, b)| ln < a || ln > b).unwrap_or(false);
             let bg = if is_current {
                 viewer::bg_for_current_match_theme(dark)
+            } else if is_block {
+                viewer::bg_for_block(dark)
             } else if is_sel {
                 viewer::bg_for_selection(dark)
             } else if Some(ln) == tab.hover_line {
@@ -756,7 +1227,9 @@ fn vertical_rows(
             } else {
                 egui::Color32::TRANSPARENT
             };
-            let rr = egui::Frame::new().fill(bg).show(ui, |ui| {
+            let full_w = ui.available_width();
+            let frame_resp = egui::Frame::new().fill(bg).inner_margin(egui::Margin::symmetric(0, 1)).show(ui, |ui| {
+                ui.set_min_width(full_w);
                 ui.horizontal(|ui| {
                     // Gutter: nomor asli + penanda ("*" ASCII, anti-tofu).
                     let mark_col = tab.doc.bookmarks.iter().find(|b| b.line == ln).map(|b| b.color);
@@ -772,11 +1245,22 @@ fn vertical_rows(
                     };
                     let g = ui.add(
                         egui::Label::new(egui::RichText::new(gutter).monospace().color(gcolor))
+                            .selectable(false)
                             .sense(egui::Sense::click()),
                     );
                     ui.separator();
                     // Teks: click = pilih, drag = rentang/sebagian, dblclick = kata.
-                    let t = if sql_cols {
+                    let row_matches = tab.match_spans(&disp);
+                    let rec = col_fmt.and_then(|f| f.parse(&disp));
+                    let t = viewer::with_row_matches(row_matches, || if let Some(rec) = rec {
+                        let msg = rec.iter().find(|(k, _)| *k == "msg" || *k == "path").map(|x| x.1).unwrap_or("");
+                        render_format_columns(ui, &rec, dark);
+                        let line_wrap = wrap_width.map(|_| (ui.available_width() - 8.0).max(60.0));
+                        let spans = tab.match_spans(msg);
+                        viewer::with_row_matches(spans, || {
+                            viewer::render_log_line_syntax(ui, msg, viewer::classify(msg), dark, rules, is_sel, line_wrap, None, syntax_lang)
+                        })
+                    } else if sql_cols {
                         if let Some(cols) = crate::engine::sqlcols::parse_sql_cols(&disp) {
                             ui.label(
                                 egui::RichText::new(cols.timestamp)
@@ -805,15 +1289,18 @@ fn vertical_rows(
                             );
                             ui.separator();
                             let line_wrap = wrap_width.map(|_| (ui.available_width() - 8.0).max(60.0));
-                            viewer::render_log_line(ui, cols.query, kind, dark, rules, is_sel, line_wrap, portion_arg)
+                            let q_spans = tab.match_spans(cols.query);
+                            viewer::with_row_matches(q_spans, || {
+                                viewer::render_log_line_syntax(ui, cols.query, kind, dark, rules, is_sel, line_wrap, portion_arg, syntax_lang)
+                            })
                         } else {
                             let line_wrap = wrap_width.map(|_| (ui.available_width() - 8.0).max(60.0));
-                            viewer::render_log_line(ui, &disp, kind, dark, rules, is_sel, line_wrap, portion_arg)
+                            viewer::render_log_line_syntax(ui, &disp, kind, dark, rules, is_sel, line_wrap, portion_arg, syntax_lang)
                         }
                     } else {
                         let line_wrap = wrap_width.map(|_| (ui.available_width() - 8.0).max(60.0));
-                        viewer::render_log_line(ui, &disp, kind, dark, rules, is_sel, line_wrap, portion_arg)
-                    };
+                        viewer::render_log_line_syntax(ui, &disp, kind, dark, rules, is_sel, line_wrap, portion_arg, syntax_lang)
+                    });
                     // P1-12 tanda visual kecil di gutter bila di luar cakupan.
                     if out_scope {
                         ui.painter().circle_filled(
@@ -825,12 +1312,26 @@ fn vertical_rows(
                     RowResp { g, t }
                 })
                 .inner
-            })
-            .inner;
+            });
+            // Single-line pitch = the SMALLEST row (a tall wrapped first row
+            // used to shrink `visible` and leave the pane half empty).
+            let hrow = frame_resp.response.rect.height();
+            if row_pitch <= 0.0 || (hrow > 0.0 && hrow < row_pitch) {
+                row_pitch = hrow;
+            }
+            if frame_resp.response.rect.bottom() <= clip_bottom + 0.5 {
+                fit_rows += 1;
+            }
+            let rr = frame_resp.inner;
             // --- interaksi seleksi (P0-2: klik / Shift+klik / Ctrl+klik multi / drag) ---
             let shift = ctx.input(|i| i.modifiers.shift);
             let ctrl = ctx.input(|i| i.modifiers.ctrl);
-            let dragging = ctx.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
+            // Kolom teks di posisi kursor (batas baris bila teks di luar jangkauan).
+            let col_at = |pos: egui::Pos2, rect: egui::Rect| -> u32 {
+                let fid = viewer::mono_font_id(&ctx);
+                let line_wrap = wrap_width.map(|_| rect.width().max(60.0));
+                viewer::pos_to_col(&ctx, &fid, &disp, pos - rect.min, line_wrap)
+            };
             if rr.g.clicked() {
                 // Gutter = toggle penanda (perilaku lama).
                 tab.doc.toggle_bookmark(ln);
@@ -838,41 +1339,35 @@ fn vertical_rows(
                 tab.marks_dirty = true;
                 tab.refresh_mode_map();
                 tab.sel_clear();
-            } else if rr.t.double_clicked() {
-                // Double-click: pilih kata pada posisi kursor.
-                if let Some(pos) = rr.t.interact_pointer_pos() {
-                    let rel_pos = pos - rr.t.rect.min;
-                    let fid = viewer::mono_font_id(&ctx);
-                    let line_wrap = wrap_width.map(|_| rr.t.rect.width().max(60.0));
-                    let col = viewer::pos_to_col(&ctx, &fid, &disp, rel_pos, line_wrap);
-                    tab.sel_word_at(ln, col);
-                }
-            } else if rr.t.dragged() && !ctrl {
-                // Drag untuk seleksi sebagian isi teks (partial text) atau multi-baris
-                if let Some(pos) = rr.t.interact_pointer_pos() {
-                    let origin = ctx.input(|i| i.pointer.press_origin()).unwrap_or(pos);
-                    if rr.t.rect.y_range().contains(origin.y) {
-                        // Drag dalam baris yang sama: pilih rentang karakter (portion)
-                        let rel_origin = origin - rr.t.rect.min;
-                        let rel_pos = pos - rr.t.rect.min;
-                        let fid = viewer::mono_font_id(&ctx);
-                        let line_wrap = wrap_width.map(|_| rr.t.rect.width().max(60.0));
-                        let c_start = viewer::pos_to_col(&ctx, &fid, &disp, rel_origin, line_wrap);
-                        let c_cur = viewer::pos_to_col(&ctx, &fid, &disp, rel_pos, line_wrap);
-                        if c_start != c_cur {
-                            tab.sel_portion = Some((ln, c_start.min(c_cur), c_start.max(c_cur)));
-                            tab.sel_anchor = Some(ln);
-                            tab.sel_active = Some(ln);
-                            tab.selected_line = ln;
-                        }
-                    } else if tab.sel_anchor.is_some() {
-                        // Drag melintasi baris lain -> perluas seleksi multi-baris
-                        tab.sel_portion = None;
-                        tab.sel_extend(ln);
-                    }
+                tab.dbl_click_at = None;
+            } else if rr.t.drag_started() && !ctrl {
+                // Drag origin (line + char column). The drag itself is
+                // resolved after the loop against WHICHEVER row is under
+                // the pointer: egui keeps routing drag events to the row
+                // where the press began and other rows never report
+                // `hovered` mid-drag, so per-row handling could only ever
+                // select inside one line.
+                let origin = ctx.input(|i| i.pointer.press_origin()).or(rr.t.interact_pointer_pos());
+                if let Some(o) = origin {
+                    tab.drag_origin = Some((ln, col_at(o, rr.t.rect)));
                 }
             } else if rr.t.clicked() {
-                if ctrl && !shift {
+                // Klik ganda dideteksi sendiri (baris sama, < 450 ms).
+                // Berguna pada file raksasa: frame lambat membuat dua klik
+                // coalesce ke satu frame sehingga `double_clicked()` egui
+                // selalu false dan klik-ganda hilang.
+                let now = Instant::now();
+                let is_dbl = tab.dbl_click_line == ln
+                    && tab
+                        .dbl_click_at
+                        .is_some_and(|t| now.duration_since(t) < Duration::from_millis(450));
+                tab.dbl_click_line = ln;
+                tab.dbl_click_at = if is_dbl { None } else { Some(now) };
+                if is_dbl {
+                    if let Some(pos) = rr.t.interact_pointer_pos() {
+                        tab.sel_word_at(ln, col_at(pos, rr.t.rect));
+                    }
+                } else if ctrl && !shift {
                     // Ctrl+klik: toggle non-kontigu (klogg multi-select).
                     tab.sel_toggle(ln);
                 } else if shift {
@@ -881,25 +1376,22 @@ fn vertical_rows(
                 } else {
                     tab.sel_start(ln, false);
                 }
-            } else if dragging && rr.t.hovered() && tab.sel_anchor.is_some() && !ctrl {
-                // Pointer bergerak ke baris ini saat drag dari baris lain
-                if let Some(origin) = ctx.input(|i| i.pointer.press_origin()) {
-                    if !rr.t.rect.y_range().contains(origin.y) {
-                        tab.sel_portion = None;
-                        tab.sel_extend(ln);
-                    }
-                }
             }
+            row_geo.push((ln, frame_resp.response.rect, rr.t.rect, disp.clone()));
             if rr.g.hovered() || rr.t.hovered() {
                 hover_new = Some(ln);
             }
+            max_right = max_right.max(rr.t.rect.right()).max(rr.g.rect.right());
             let _ = lang;
         }
+        resolve_drag_selection(&ctx, tab, &row_geo, wrap_width);
         tab.hover_line = hover_new;
         if hover_new != hover_old {
             ctx.request_repaint();
         }
     });
+    let pitch = if row_pitch > 0.0 { row_pitch + spacing_y } else { 0.0 };
+    (max_right, pitch, fit_rows)
 }
 
 #[cfg(test)]
@@ -944,7 +1436,12 @@ mod tests {
             }
             let ctx = egui::Context::default();
             let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-            let mut app = AsisLogApp::new(&cc);
+            // AsisLogApp::new applies the (global) search limits from config:
+            // serialize with tests that temporarily shrink them.
+            let mut app = {
+                let _lg = crate::engine::search::limits_guard();
+                AsisLogApp::new(&cc)
+            };
             let frame = eframe::Frame::_new_kittest();
             app.open_file(log);
             assert_eq!(app.tabs.len(), 1, "log must open as one tab");
@@ -1002,6 +1499,122 @@ mod tests {
             // Pointer over the log list (center of the window lands in
             // the viewport once toolbar/search/panels take their space).
             self.frame_events(vec![egui::Event::PointerMoved(egui::pos2(600.0, 400.0))]);
+        }
+
+        /// Single click on a log line. x=120 is inside the text label of
+        /// the fixture line ("2026-09-16 INFO scrolltest id=00000") and past
+        /// the gutter; y=400 is mid-viewport.
+        fn click_line(&mut self) {
+            let p = egui::pos2(120.0, 400.0);
+            self.frame_events(vec![egui::Event::PointerMoved(p)]);
+            self.frame_events(vec![egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }]);
+            self.frame_events(vec![egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }]);
+        }
+
+        /// Press Ctrl+C the way the real window delivers it: egui-winit
+        /// turns Ctrl+C into `Event::Copy` (no Key::C). Returns the text the
+        /// app put on the clipboard this frame, if any.
+        fn ctrl_c(&mut self) -> Option<String> {
+            let raw = egui::RawInput {
+                screen_rect: Some(Self::screen()),
+                modifiers: egui::Modifiers::CTRL,
+                events: vec![egui::Event::Copy],
+                ..Default::default()
+            };
+            let out = self.ctx.run(raw, |ctx| {
+                eframe::App::update(&mut self.app, ctx, &mut self.frame);
+            });
+            out.platform_output.commands.into_iter().find_map(|c| match c {
+                egui::OutputCommand::CopyText(s) => Some(s),
+                _ => None,
+            })
+        }
+
+        /// Press, move in steps (past the drag threshold), release.
+        fn drag(&mut self, t0: f64, p0: egui::Pos2, p1: egui::Pos2) {
+            let mut t = t0;
+            self.frame_at(t, vec![egui::Event::PointerMoved(p0)]);
+            t += 0.02;
+            self.frame_at(
+                t,
+                vec![egui::Event::PointerButton {
+                    pos: p0,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                }],
+            );
+            for step in 1..=8 {
+                t += 0.02;
+                self.frame_at(t, vec![egui::Event::PointerMoved(p0 + (p1 - p0) * (step as f32 / 8.0))]);
+            }
+            t += 0.02;
+            self.frame_at(
+                t,
+                vec![egui::Event::PointerButton {
+                    pos: p1,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                }],
+            );
+        }
+
+        /// Frame with an explicit clock so egui's double-click window is
+        /// exercised deterministically (headless frames run back-to-back).
+        fn frame_at(&mut self, time: f64, events: Vec<egui::Event>) {
+            let raw = egui::RawInput {
+                screen_rect: Some(Self::screen()),
+                predicted_dt: 0.016,
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = self.ctx.run(raw, |ctx| {
+                eframe::App::update(&mut self.app, ctx, &mut self.frame);
+            });
+        }
+
+        /// Double click = two single clicks on the same line, ~120 ms apart
+        /// (inside egui's double-click window). Guards the regression where
+        /// a nested horizontal ScrollArea swallowed the gesture, breaking
+        /// word selection and partial-text drag.
+        fn double_click_line(&mut self) {
+            let p = egui::pos2(120.0, 400.0);
+            let press = egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            };
+            let release = egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            };
+            let mut t = 100.0f64;
+            self.frame_at(t, vec![egui::Event::PointerMoved(p)]);
+            t += 0.02;
+            self.frame_at(t, vec![press.clone()]);
+            t += 0.02;
+            self.frame_at(t, vec![release.clone()]);
+            t += 0.12;
+            self.frame_at(t, vec![egui::Event::PointerMoved(p)]);
+            t += 0.02;
+            self.frame_at(t, vec![press]);
+            t += 0.02;
+            self.frame_at(t, vec![release]);
         }
     }
 
@@ -1112,11 +1725,12 @@ mod tests {
     /// Paged search: a truncated result set grows page by page with the
     /// exact grand total preserved, and un-truncates when complete.
     /// Uses a shrunken global cap (restored on drop, even on panic).
-    struct PageCapGuard;
+    struct PageCapGuard(#[allow(dead_code)] crate::engine::search::LimitsGuard);
     impl PageCapGuard {
         fn capped() -> Self {
+            let g = crate::engine::search::limits_guard();
             crate::engine::search::set_search_limits(10_000, 0, 0);
-            PageCapGuard
+            PageCapGuard(g)
         }
     }
     impl Drop for PageCapGuard {
@@ -1269,6 +1883,443 @@ mod tests {
         assert_eq!(total, 1_250_000);
         assert_eq!(t.doc.hits.len(), 25_000);
         assert!(!t.doc.search_truncated);
+    }
+
+    #[test]
+    fn headless_horizontal_drag_selects_text_portion() {
+        // The real user gesture for "block sebagian teks": press on a line
+        // and drag sideways across it. A nested horizontal ScrollArea used
+        // to swallow that drag as a scroll, so the portion selection never
+        // appeared. The list must now scroll through our own offset+bar,
+        // leaving the drag to the row widget.
+        let mut h = Harness::open_with(200, &|i| {
+            format!("2026-09-16 INFO longline{:05} {}", i, "X".repeat(600))
+        });
+        h.hover_list();
+        let p0 = egui::pos2(120.0, 400.0);
+        let p1 = egui::pos2(640.0, 400.0);
+        let mut t = 200.0f64;
+        h.frame_at(t, vec![egui::Event::PointerMoved(p0)]);
+        t += 0.02;
+        h.frame_at(
+            t,
+            vec![egui::Event::PointerButton {
+                pos: p0,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }],
+        );
+        // Move in steps so the drag passes the egui drag threshold.
+        for step in 1..=6 {
+            t += 0.02;
+            let x = p0.x + (p1.x - p0.x) * (step as f32 / 6.0);
+            h.frame_at(t, vec![egui::Event::PointerMoved(egui::pos2(x, 400.0))]);
+        }
+        t += 0.02;
+        h.frame_at(
+            t,
+            vec![egui::Event::PointerButton {
+                pos: p1,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        );
+        let sel = h.app.tabs[0].sel_portion;
+        assert!(
+            sel.is_some(),
+            "horizontal drag must select a text portion (got no portion)"
+        );
+        let (_ln, cs, ce) = sel.unwrap();
+        assert!(ce > cs, "portion must span several characters, got {}-{}", cs, ce);
+    }
+
+    /// Copy/paste matrix through the REAL Ctrl+C path (`Event::Copy`):
+    /// 1) click one line, 2) drag inside a line, 3) drag across lines,
+    /// 4) Ctrl+A. Each must put exactly the blocked text on the clipboard.
+    #[test]
+    fn headless_copy_matrix_real_ctrl_c() {
+        let mut h = Harness::open_with(300, &|i| format!("INSERT_PART_{:04} values ('{}')", i, "abcdefghij"));
+        h.hover_list();
+
+        // 1) Block one line (single click) -> whole line.
+        h.click_line();
+        let ln = h.app.tabs[0].selected_line;
+        let want1 = h.app.tabs[0].doc.get_line_text(ln).unwrap();
+        assert_eq!(h.ctrl_c().as_deref(), Some(want1.as_str()), "Ctrl+C after clicking one line");
+
+        // 2) Block part of a line (horizontal drag) -> exactly that portion.
+        h.drag(500.0, egui::pos2(150.0, 400.0), egui::pos2(330.0, 400.0));
+        let (pl, cs, ce) = h.app.tabs[0].sel_portion.expect("portion selection");
+        let line = h.app.tabs[0].doc.get_line_text(pl).unwrap();
+        let want2: String = line.chars().skip(cs as usize).take((ce - cs) as usize).collect();
+        assert!(want2.chars().count() > 3);
+        assert_eq!(h.ctrl_c().as_deref(), Some(want2.as_str()), "Ctrl+C after partial drag");
+
+        // 3) Block several lines (drag down) -> partial first, full middle,
+        //    partial last, joined with newlines.
+        h.drag(600.0, egui::pos2(260.0, 300.0), egui::pos2(240.0, 420.0));
+        let (a, b) = (h.app.tabs[0].sel_anchor.unwrap(), h.app.tabs[0].sel_active.unwrap());
+        assert!(b > a + 1, "multi-line drag spans lines {}..{}", a, b);
+        let got = h.ctrl_c().expect("Ctrl+C after multi-line drag");
+        let parts: Vec<&str> = got.split('\n').collect();
+        assert_eq!(parts.len() as u64, b - a + 1);
+        let tab = &mut h.app.tabs[0];
+        assert!(tab.doc.get_line_text(a).unwrap().ends_with(parts[0]));
+        for (k, p) in parts.iter().enumerate().skip(1).take(parts.len() - 2) {
+            assert_eq!(*p, tab.doc.get_line_text(a + k as u64).unwrap());
+        }
+        assert!(tab.doc.get_line_text(b).unwrap().starts_with(parts[parts.len() - 1]));
+
+        // 4) Ctrl+A then Ctrl+C -> every line. (Held modifiers live in
+        //    RawInput.modifiers, as the real window reports them.)
+        let raw = egui::RawInput {
+            screen_rect: Some(Harness::screen()),
+            modifiers: egui::Modifiers::CTRL,
+            events: vec![egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            ..Default::default()
+        };
+        let _ = h.ctx.run(raw, |ctx| eframe::App::update(&mut h.app, ctx, &mut h.frame));
+        let all = h.ctrl_c().expect("Ctrl+C after Ctrl+A");
+        assert_eq!(all.lines().count(), 300);
+        assert!(all.starts_with("INSERT_PART_0000"));
+    }
+
+    /// Selection blocks are contiguous: rows touch (no item spacing), so a
+    /// blocked range has no stripes between lines.
+    #[test]
+    fn headless_rows_touch_for_contiguous_blocks() {
+        let mut h = Harness::open(200);
+        h.hover_list();
+        h.frame_no_input();
+        let pitch = ROW_PITCH.with(|p| p.get());
+        let fid = viewer::mono_font_id(&h.ctx);
+        let text_h = h.ctx.fonts(|f| f.row_height(&fid));
+        // A horizontal row is at least interact_size.y tall.
+        let row_h = text_h.max(h.ctx.style().spacing.interact_size.y);
+        // Pitch = row + the 2px frame margin, with NO item spacing between rows.
+        assert!((pitch - (row_h + 2.0)).abs() < 1.0, "pitch {} vs row {}", pitch, row_h);
+    }
+
+    /// Regression ("hanya bisa 1 baris yang bisa diblock"): dragging from
+    /// one line down to another selects ALL lines in between, with partial
+    /// first/last lines, and copies them as multi-line text (e.g. a SQL
+    /// INSERT wrapped over several log lines).
+    #[test]
+    fn headless_drag_across_lines_selects_and_copies_block() {
+        let mut h = Harness::open_with(300, &|i| format!("INSERT_PART_{:04} values ('{}')", i, "abcdefghij"));
+        h.hover_list();
+        let p0 = egui::pos2(260.0, 300.0);
+        let p1 = egui::pos2(240.0, 400.0);
+        let mut t = 400.0f64;
+        h.frame_at(t, vec![egui::Event::PointerMoved(p0)]);
+        t += 0.02;
+        h.frame_at(
+            t,
+            vec![egui::Event::PointerButton {
+                pos: p0,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }],
+        );
+        for step in 1..=8 {
+            t += 0.02;
+            h.frame_at(t, vec![egui::Event::PointerMoved(p0 + (p1 - p0) * (step as f32 / 8.0))]);
+        }
+        t += 0.02;
+        h.frame_at(
+            t,
+            vec![egui::Event::PointerButton {
+                pos: p1,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        );
+        let tab = &mut h.app.tabs[0];
+        let (a, b) = (tab.sel_anchor.expect("anchor"), tab.sel_active.expect("active"));
+        assert!(b > a + 1, "drag must span several lines, got {}..{}", a, b);
+        assert!(tab.sel_cols.is_some(), "partial first/last line columns");
+        let text = tab.sel_copy_text().unwrap();
+        let lines: Vec<&str> = text.split('\n').collect();
+        assert_eq!(lines.len() as u64, b - a + 1, "every line of the block is copied");
+        let full_a = tab.doc.get_line_text(a).unwrap();
+        let full_b = tab.doc.get_line_text(b).unwrap();
+        assert!(full_a.ends_with(lines[0]) && lines[0].len() < full_a.len(), "first line partial");
+        assert!(full_b.starts_with(lines[lines.len() - 1]) && lines[lines.len() - 1].len() < full_b.len());
+        for (k, l) in lines.iter().enumerate().skip(1).take(lines.len() - 2) {
+            assert_eq!(*l, tab.doc.get_line_text(a + k as u64).unwrap(), "middle lines full");
+        }
+    }
+
+    /// Regression (screenshot bug "block ikut pindah"): a drag across
+    /// several rows must NOT create egui's own label text selection — that
+    /// one is keyed by screen position and stayed glued to the screen rows
+    /// while the log scrolled. AsisLog's selection is by line number and
+    /// must stay on the same lines after scrolling.
+    #[test]
+    fn headless_drag_then_scroll_selection_follows_lines_not_screen() {
+        let mut h = Harness::open(500);
+        h.hover_list();
+        let p0 = egui::pos2(200.0, 300.0);
+        let p1 = egui::pos2(260.0, 420.0);
+        let mut t = 300.0f64;
+        h.frame_at(t, vec![egui::Event::PointerMoved(p0)]);
+        t += 0.02;
+        h.frame_at(
+            t,
+            vec![egui::Event::PointerButton {
+                pos: p0,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }],
+        );
+        for step in 1..=6 {
+            t += 0.02;
+            let f = step as f32 / 6.0;
+            h.frame_at(t, vec![egui::Event::PointerMoved(p0 + (p1 - p0) * f)]);
+        }
+        t += 0.02;
+        h.frame_at(
+            t,
+            vec![egui::Event::PointerButton {
+                pos: p1,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+        );
+        assert!(
+            !egui::text_selection::LabelSelectionState::load(&h.ctx).has_selection(),
+            "egui label text selection must stay off in the log view"
+        );
+        let before = (h.app.tabs[0].sel_anchor, h.app.tabs[0].sel_active);
+        assert!(before.0.is_some(), "app selection (by line) must exist");
+        // Scroll the log: the selection keeps its LINE numbers.
+        for _ in 0..5 {
+            t += 0.02;
+            h.frame_at(
+                t,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, -3.0),
+                    modifiers: egui::Modifiers::default(),
+                }],
+            );
+        }
+        assert!(h.app.tabs[0].top_row > 0, "wheel must scroll");
+        assert_eq!((h.app.tabs[0].sel_anchor, h.app.tabs[0].sel_active), before);
+        assert!(!egui::text_selection::LabelSelectionState::load(&h.ctx).has_selection());
+    }
+
+    #[test]
+    fn headless_shift_wheel_scrolls_horizontally_only_without_wrap() {
+        // Lipat ON  : teks muat lebar jendela, tak ada geser mendatar.
+        // Lipat OFF : baris panjang bisa digeser (wheel horizontal / Shift+wheel).
+        let mut h = Harness::open_with(200, &|i| {
+            format!("2026-09-16 INFO longline{:05} {}", i, "X".repeat(600))
+        });
+        h.hover_list();
+        // Lipat ON: geser mendatar harus diabaikan.
+        h.app.tabs[0].word_wrap = true;
+        h.frame_no_input();
+        h.frame_events(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 240.0),
+            modifiers: egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        }]);
+        h.frame_no_input();
+        assert_eq!(h.app.tabs[0].h_scroll, 0.0, "wrap ON must not scroll sideways");
+
+        // Lipat OFF: wheel horizontal menggeser konten.
+        h.app.tabs[0].word_wrap = false;
+        h.frame_no_input();
+        h.frame_events(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(-240.0, 0.0),
+            modifiers: egui::Modifiers::default(),
+        }]);
+        h.frame_no_input();
+        assert!(
+            h.app.tabs[0].h_scroll > 0.0,
+            "wrap OFF + horizontal wheel must scroll sideways, got {}",
+            h.app.tabs[0].h_scroll
+        );
+    }
+
+    /// Layout yang direkam panel pada frame terakhir.
+    fn vp_layout() -> VpLayout {
+        VP_LAYOUT
+            .with(|l| l.borrow().expect("viewport layout must be recorded every frame"))
+    }
+
+    /// Regresi utama: baris aksi, QuickFind, dan indikator posisi harus
+    /// tertambat di BAWAH panel dan tak boleh pernah menimpa daftar log.
+    /// (Bug asli: rect diturunkan dari `ui.max_rect()` yang setelah konten
+    /// digambar ikut memuai — tombol aksi tergambar di baris log pertama
+    /// dan indikator melayang di tengah layar.)
+    #[test]
+    fn headless_bottom_bars_never_overlap_log_list() {
+        let mut h = Harness::open_with(300, &|i| {
+            format!("2026-09-16 INFO longline{:05} {}", i, "X".repeat(600))
+        });
+        h.hover_list();
+        for _ in 0..3 {
+            h.frame_no_input();
+        }
+        let l = vp_layout();
+
+        assert!(
+            l.action.top() >= l.list.bottom() - 0.5,
+            "action bar {:?} must sit below the log list {:?}",
+            l.action,
+            l.list
+        );
+        assert!(
+            l.action.bottom() <= l.panel.bottom() + 0.5,
+            "action bar {:?} must stay inside the panel {:?}",
+            l.action,
+            l.panel
+        );
+        assert!(
+            l.action.height() > 10.0,
+            "action bar must have a real height, got {:?}",
+            l.action
+        );
+        assert!(
+            l.ind.top() >= l.action.top() - 0.5 && l.ind.bottom() <= l.action.bottom() + 0.5,
+            "position indicator {:?} must live inside the action row {:?}",
+            l.ind,
+            l.action
+        );
+        assert!(
+            l.qf.top() >= l.list.bottom() - 0.5 && l.qf.bottom() <= l.action.top() + 0.5,
+            "QuickFind slot {:?} must sit between list {:?} and action {:?}",
+            l.qf,
+            l.list,
+            l.action
+        );
+        // Daftar log harus mengisi panel sampai tepat di atas baris aksi
+        // (hanya lajur geser horizontal yang boleh berada di antaranya) —
+        // tidak menyisakan lubang kosong di tengah layar.
+        assert!(
+            (l.list.bottom() + l.hbar.height() - l.action.top()).abs() < 1.0,
+            "log list {:?} + hbar {:?} must reach the action row {:?} (no dead gap)",
+            l.list,
+            l.hbar.height(),
+            l.action
+        );
+        // Bilah geser horizontal punya slot sendiri tepat di bawah daftar
+        // dan tak pernah keluar panel.
+        if l.hbar.height() > 0.0 {
+            assert!(
+                (l.hbar.top() - l.list.bottom()).abs() < 0.5,
+                "horizontal bar {:?} must start right below list {:?}",
+                l.hbar,
+                l.list
+            );
+            assert!(
+                l.hbar.bottom() <= l.panel.bottom() + 0.5,
+                "horizontal bar {:?} must stay inside panel {:?}",
+                l.hbar,
+                l.panel
+            );
+        }
+
+        // Lipat (W) aktif: tidak boleh ada lajur geser sama sekali, dan
+        // daftar tetap menempel tepat di atas baris aksi.
+        h.app.tabs[0].word_wrap = true;
+        h.frame_no_input();
+        h.frame_no_input();
+        let w = vp_layout();
+        assert_eq!(w.hbar.height(), 0.0, "wrap ON must not draw a horizontal bar");
+        assert!(
+            (w.list.bottom() - w.action.top()).abs() < 1.0,
+            "with wrap ON the list {:?} must reach the action row {:?}",
+            w.list,
+            w.action
+        );
+        assert!(
+            w.action.top() >= w.list.bottom() - 0.5,
+            "action bar {:?} must sit below list {:?}",
+            w.action,
+            w.list
+        );
+    }
+
+    /// Regresi: jumlah baris yang digambar harus muat di dalam daftar.
+    /// (Bug asli: `visible` dihitung dari `row_h()` yang hanya perkiraan,
+    /// sedangkan baris riil lebih tinggi + ada jarak antar baris → baris
+    /// meluber ~100px dan mendorong bilah geser keluar panel.)
+    #[test]
+    fn headless_visible_rows_fit_inside_list_rect() {
+        let mut h = Harness::open_with(300, &|i| {
+            format!("2026-09-16 INFO longline{:05} {}", i, "X".repeat(600))
+        });
+        h.hover_list();
+        for _ in 0..3 {
+            h.frame_no_input();
+        }
+        let pitch = ROW_PITCH.with(|p| p.get());
+        assert!(pitch > 1.0, "row pitch must be measured, got {pitch}");
+        let l = vp_layout();
+        let need = l.visible as f32 * pitch;
+        if std::env::var("ASISLOG_LAYOUT_DEBUG").is_ok() {
+            eprintln!("VPLAYOUT panel={:?}\n  list={:?} hbar_h={} qf_h={} action={:?} ind={:?} visible={} pitch={}", l.panel, l.list, l.hbar.height(), l.qf.height(), l.action, l.ind, l.visible, pitch);
+        }
+        assert!(
+            need <= l.list.height() + pitch + 0.5,
+            "{} rows x {}px = {}px overflow list height {}",
+            l.visible,
+            pitch,
+            need,
+            l.list.height()
+        );
+        assert!(l.visible >= 1, "at least one row must be visible");
+    }
+
+    #[test]
+    fn headless_single_click_starts_line_selection() {
+        // Sanity: the pointer reaches the text label (past the gutter).
+        let mut h = Harness::open(500);
+        h.hover_list();
+        h.click_line();
+        assert!(
+            h.app.tabs[0].sel_anchor.is_some(),
+            "single click must start a line selection"
+        );
+    }
+
+    #[test]
+    fn headless_double_click_selects_word() {
+        // Regression guard: the nested horizontal ScrollArea used for
+        // long lines swallowed pointer gestures, so double-click (word)
+        // and partial-text drag stopped working. The list now scrolls via
+        // our own offset + bar, so row widgets get the events directly.
+        let mut h = Harness::open(500);
+        h.hover_list();
+        h.double_click_line();
+        h.frame_no_input();
+        let t = &h.app.tabs[0];
+        assert!(
+            t.sel_portion.is_some(),
+            "double-click must produce a partial-text selection"
+        );
+        let (ln, cs, ce) = t.sel_portion.unwrap();
+        assert!(ce > cs, "selection must span at least one character");
+        assert!(ln >= 1, "selection anchored on a real line");
     }
 
     #[test]

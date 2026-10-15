@@ -169,20 +169,28 @@ pub fn search_all(
     case_sensitive: bool,
     per_file_cap: usize,
 ) -> Result<Vec<(usize, bool)>, String> {
+    let maps: Vec<Option<std::sync::Arc<memmap2::Mmap>>> = docs.iter().map(|d| d.mmap_arc()).collect();
+    let datas: Vec<&[u8]> = maps.iter().map(|m| m.as_deref().map(|m| &m[..]).unwrap_or(&[])).collect();
+    search_all_bytes(&datas, pattern, regex, case_sensitive, per_file_cap)
+}
+
+/// [`search_all`] over raw byte slices (thread-friendly: background jobs
+/// pass their own mappings).
+pub fn search_all_bytes(
+    datas: &[&[u8]],
+    pattern: &str,
+    regex: bool,
+    case_sensitive: bool,
+    per_file_cap: usize,
+) -> Result<Vec<(usize, bool)>, String> {
     let mut out = Vec::new();
-    for d in docs {
-        let data = d.data();
+    for data in datas {
         if regex {
-            let (hits, trunc) =
-                crate::engine::search::find_regex(data, pattern, case_sensitive, per_file_cap)?;
+            let (hits, trunc) = crate::engine::search::find_regex(data, pattern, case_sensitive, per_file_cap)?;
             out.push((hits.len(), trunc));
         } else {
-            let (hits, trunc) = crate::engine::search::find_literal(
-                data,
-                pattern.as_bytes(),
-                case_sensitive,
-                per_file_cap,
-            );
+            let (hits, trunc) =
+                crate::engine::search::find_literal(data, pattern.as_bytes(), case_sensitive, per_file_cap);
             out.push((hits.len(), trunc));
         }
     }

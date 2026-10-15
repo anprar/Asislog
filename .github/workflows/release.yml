@@ -12,15 +12,21 @@ env:
 jobs:
   # Quality gate: tests must pass before any binary is published.
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Clippy (hard gate)
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: Tests
         run: cargo test --locked
-      - name: Clippy (warnings only, non-blocking for now)
-        run: cargo clippy --all-targets -- -D warnings || echo "clippy warnings present"
 
   build:
     needs: test
@@ -35,6 +41,12 @@ jobs:
             target: x86_64-unknown-linux-gnu
             out: asislog-linux
             zip: asislog-linux.zip
+          # macOS (Apple Silicon). Unsigned: first launch via right-click >
+          # Open (Gatekeeper). No UPX (unsupported on modern macOS).
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            out: asislog-macos
+            zip: asislog-macos.zip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -65,9 +77,11 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install -y upx-ucl
       - name: Compress with UPX (--lzma)
+        if: matrix.os != 'macos-latest'
         shell: bash
         run: upx --lzma --best "dist/${{ matrix.out }}"
       - name: Size guard (catch profile regressions)
+        if: matrix.os != 'macos-latest'
         shell: bash
         run: |
           size=$(stat -c%s "dist/${{ matrix.out }}")
@@ -77,20 +91,23 @@ jobs:
         if: matrix.os == 'windows-latest'
         shell: powershell
         run: Compress-Archive -Path "dist/${{ matrix.out }}" -DestinationPath "dist/${{ matrix.zip }}" -Force
-      - name: Pack ZIP (Linux)
-        if: matrix.os == 'ubuntu-latest'
+      - name: Pack ZIP (Linux / macOS)
+        if: matrix.os != 'windows-latest'
         shell: bash
         run: zip -j "dist/${{ matrix.zip }}" "dist/${{ matrix.out }}"
       - name: Write SHA-256 (Defender/AV verification)
         shell: bash
-        run: cd dist && sha256sum "${{ matrix.out }}" "${{ matrix.zip }}" > SHA256SUMS.txt
+        run: |
+          cd dist
+          if command -v sha256sum >/dev/null; then sum="sha256sum"; else sum="shasum -a 256"; fi
+          $sum "${{ matrix.out }}" "${{ matrix.zip }}" > "SHA256SUMS-${{ matrix.out }}.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.out }}
           path: |
             dist/${{ matrix.out }}
             dist/${{ matrix.zip }}
-            dist/SHA256SUMS.txt
+            dist/SHA256SUMS-${{ matrix.out }}.txt
           if-no-files-found: error
 
   # Attach binaries to the GitHub Release when triggered by a v* tag.

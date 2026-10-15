@@ -157,6 +157,39 @@ pub fn color_for(kind: LineKind) -> egui::Color32 {
     color_for_theme(kind, true)
 }
 
+/// egui color for a syntax token kind, theme-aware (Notepad++-like hues,
+/// tuned to stay readable on all 9 themes; `dark` picks the dark palettes).
+pub fn token_color(kind: crate::engine::langdet::TokKind, dark: bool) -> egui::Color32 {
+    use crate::engine::langdet::TokKind;
+    if dark {
+        match kind {
+            // Palet gaya UltraEdit/VS-dark: keyword biru baja, string
+            // oranye hangat, angka krem, komentar hijau redup.
+            TokKind::Keyword => egui::Color32::from_rgb(86, 156, 214),
+            TokKind::Str => egui::Color32::from_rgb(206, 145, 120),
+            TokKind::Number => egui::Color32::from_rgb(181, 206, 168),
+            TokKind::Comment => egui::Color32::from_rgb(106, 153, 85),
+            TokKind::Tag => egui::Color32::from_rgb(110, 200, 210),
+            TokKind::Attr => egui::Color32::from_rgb(220, 160, 240),
+            TokKind::Key => egui::Color32::from_rgb(150, 210, 255),
+            TokKind::Punct => egui::Color32::from_rgb(170, 170, 180),
+            TokKind::Literal => egui::Color32::from_rgb(235, 130, 160),
+        }
+    } else {
+        match kind {
+            TokKind::Keyword => egui::Color32::from_rgb(10, 70, 170),
+            TokKind::Str => egui::Color32::from_rgb(40, 120, 20),
+            TokKind::Number => egui::Color32::from_rgb(160, 80, 0),
+            TokKind::Comment => egui::Color32::from_rgb(110, 130, 110),
+            TokKind::Tag => egui::Color32::from_rgb(0, 110, 130),
+            TokKind::Attr => egui::Color32::from_rgb(120, 40, 160),
+            TokKind::Key => egui::Color32::from_rgb(20, 90, 160),
+            TokKind::Punct => egui::Color32::from_rgb(90, 90, 100),
+            TokKind::Literal => egui::Color32::from_rgb(170, 20, 80),
+        }
+    }
+}
+
 pub fn bg_for_current_match() -> egui::Color32 {
     bg_for_current_match_theme(true)
 }
@@ -179,6 +212,16 @@ pub fn bg_for_selection(dark: bool) -> egui::Color32 {
     }
 }
 
+/// Blocked (selected) text background: identical to the partial-selection
+/// color used inside lines, so whole lines and partial ends form one block.
+pub fn bg_for_block(dark: bool) -> egui::Color32 {
+    if dark {
+        egui::Color32::from_rgb(45, 80, 135)
+    } else {
+        egui::Color32::from_rgb(185, 215, 250)
+    }
+}
+
 /// Hover-row background (subtle), theme-aware.
 pub fn bg_for_hover(dark: bool) -> egui::Color32 {
     if dark {
@@ -189,9 +232,10 @@ pub fn bg_for_hover(dark: bool) -> egui::Color32 {
 }
 
 /// Gutter (line number) color, theme-aware.
+/// Redup seperti UltraEdit agar nomor tidak bersaing dengan isi log.
 pub fn gutter_color(dark: bool) -> egui::Color32 {
     if dark {
-        egui::Color32::GRAY
+        egui::Color32::from_rgb(120, 120, 120)
     } else {
         egui::Color32::from_rgb(110, 110, 110)
     }
@@ -341,6 +385,14 @@ impl CompiledRule {
                 .build()
                 .ok()?;
             (Some(re), None)
+        } else if !case_sensitive {
+            // Case-insensitive literal: compile the escaped regex ONCE here
+            // (it used to be rebuilt for every row on every frame).
+            let re = regex::RegexBuilder::new(&regex::escape(pattern))
+                .case_insensitive(true)
+                .build()
+                .ok()?;
+            (Some(re), None)
         } else {
             (None, Some((pattern.to_string(), case_sensitive)))
         };
@@ -434,7 +486,7 @@ impl CompiledRule {
                 return re
                     .find_iter(text)
                     .filter(|m| m.end() > m.start())
-                    .map(|m| (m.start().min(usize::MAX), m.end()))
+                    .map(|m| (m.start(), m.end()))
                     .collect();
             }
             // Fallback: ASCII fold (regex failed to compile — should not happen).
@@ -445,6 +497,105 @@ impl CompiledRule {
         }
         Vec::new()
     }
+}
+
+thread_local! {
+    /// Search-match byte spans of the row being rendered (set by the
+    /// viewport via [`with_row_matches`]; empty outside that scope).
+    static ROW_MATCHES: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Render `f` with `spans` (byte ranges in the displayed text) painted as
+/// inline search matches. Spans are cleared afterwards, even for nested use.
+pub fn with_row_matches<R>(spans: Vec<(usize, usize)>, f: impl FnOnce() -> R) -> R {
+    let prev = ROW_MATCHES.with(|m| std::mem::replace(&mut *m.borrow_mut(), spans));
+    let out = f();
+    ROW_MATCHES.with(|m| *m.borrow_mut() = prev);
+    out
+}
+
+/// Background of an inline search match (high contrast in every theme).
+pub fn match_bg(dark: bool) -> egui::Color32 {
+    if dark {
+        egui::Color32::from_rgb(150, 110, 0)
+    } else {
+        egui::Color32::from_rgb(255, 214, 70)
+    }
+}
+
+fn match_fg(dark: bool) -> egui::Color32 {
+    if dark {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::BLACK
+    }
+}
+
+/// Append `sub_text` (starting at `byte_start` of the line) split at
+/// portion-selection and search-match boundaries. Portion wins over match.
+#[allow(clippy::too_many_arguments)]
+fn push_span_shared(
+    job: &mut egui::text::LayoutJob,
+    font_id: &egui::FontId,
+    sub_text: &str,
+    byte_start: usize,
+    fg: egui::Color32,
+    portion: Option<(usize, usize)>,
+    sel: (egui::Color32, egui::Color32),
+    dark: bool,
+) {
+    if sub_text.is_empty() {
+        return;
+    }
+    let byte_end = byte_start + sub_text.len();
+    let append = |job: &mut egui::text::LayoutJob, seg: &str, color: egui::Color32, bg: egui::Color32| {
+        if !seg.is_empty() {
+            job.append(
+                seg,
+                0.0,
+                egui::TextFormat { font_id: font_id.clone(), color, background: bg, ..Default::default() },
+            );
+        }
+    };
+    ROW_MATCHES.with(|m| {
+        let matches = m.borrow();
+        let mut cuts: Vec<usize> = vec![byte_start, byte_end];
+        let mut add_cut = |c: usize| {
+            if c > byte_start && c < byte_end && sub_text.is_char_boundary(c - byte_start) {
+                cuts.push(c);
+            }
+        };
+        if let Some((ps, pe)) = portion {
+            add_cut(ps);
+            add_cut(pe);
+        }
+        for &(s, e) in matches.iter() {
+            if e > byte_start && s < byte_end {
+                add_cut(s);
+                add_cut(e);
+            }
+        }
+        if cuts.len() == 2 && portion.is_none() && matches.is_empty() {
+            append(job, sub_text, fg, egui::Color32::TRANSPARENT);
+            return;
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        for w in cuts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let seg = &sub_text[a - byte_start..b - byte_start];
+            let in_portion = portion.map(|(ps, pe)| ps < pe && a >= ps && b <= pe).unwrap_or(false);
+            let in_match = matches.iter().any(|&(s, e)| a >= s && b <= e);
+            let (c, bg) = if in_portion {
+                sel
+            } else if in_match {
+                (match_fg(dark), match_bg(dark))
+            } else {
+                (fg, egui::Color32::TRANSPARENT)
+            };
+            append(job, seg, c, bg);
+        }
+    });
 }
 
 /// Render one log line with token highlights (visible rows only).
@@ -459,6 +610,7 @@ impl CompiledRule {
 /// When `selected` and no portion selection, base text follows the active theme selection color.
 /// When `portion` is Some((cs, ce)), character indices `cs..ce` are highlighted with selection background.
 /// Returns the combined click/drag response of the label.
+#[allow(clippy::too_many_arguments)] // mirrors the syntax variant below
 pub fn render_log_line(
     ui: &mut egui::Ui,
     text: &str,
@@ -510,43 +662,9 @@ pub fn render_log_line(
         egui::Color32::BLACK
     };
 
-    let push_sub = |job: &mut egui::text::LayoutJob, sub_text: &str, fg: egui::Color32, bg: egui::Color32| {
-        if !sub_text.is_empty() {
-            job.append(
-                sub_text,
-                0.0,
-                egui::TextFormat {
-                    font_id: font_id.clone(),
-                    color: fg,
-                    background: bg,
-                    ..Default::default()
-                },
-            );
-        }
-    };
-
+    let portion_b = portion.map(|_| (portion_b_start, portion_b_end));
     let push_span = |job: &mut egui::text::LayoutJob, sub_text: &str, byte_start: usize, fg: egui::Color32| {
-        if sub_text.is_empty() {
-            return;
-        }
-        let byte_end = byte_start + sub_text.len();
-        if portion.is_some() && byte_end > portion_b_start && byte_start < portion_b_end {
-            let mid_start = byte_start.max(portion_b_start);
-            let mid_end = byte_end.min(portion_b_end);
-            let rel_s = mid_start.saturating_sub(byte_start);
-            let rel_e = mid_end.saturating_sub(byte_start);
-            if rel_s > 0 {
-                push_sub(job, &sub_text[..rel_s], fg, egui::Color32::TRANSPARENT);
-            }
-            if rel_e > rel_s {
-                push_sub(job, &sub_text[rel_s..rel_e], sel_fg, sel_bg);
-            }
-            if rel_e < sub_text.len() {
-                push_sub(job, &sub_text[rel_e..], fg, egui::Color32::TRANSPARENT);
-            }
-        } else {
-            push_sub(job, sub_text, fg, egui::Color32::TRANSPARENT);
-        }
+        push_span_shared(job, &font_id, sub_text, byte_start, fg, portion_b, (sel_fg, sel_bg), dark);
     };
 
     if is_stack_trace(text) {
@@ -557,6 +675,7 @@ pub fn render_log_line(
         };
         push_span(&mut job, text, 0, col);
         let label = egui::Label::new(job)
+            .selectable(false)
             .sense(egui::Sense::click_and_drag())
             .wrap_mode(wrap_mode);
         return ui.add(label);
@@ -569,6 +688,7 @@ pub fn render_log_line(
             let col = r.span_color(dark, text);
             push_span(&mut job, text, 0, col);
             let label = egui::Label::new(job)
+                .selectable(false)
                 .sense(egui::Sense::click_and_drag())
                 .wrap_mode(wrap_mode);
             return ui.add(label);
@@ -624,7 +744,152 @@ pub fn render_log_line(
         push_span(&mut job, &text[pos..], pos, base);
     }
     let label = egui::Label::new(job)
-        .sense(egui::Sense::click_and_drag())
+        .selectable(false)
+            .sense(egui::Sense::click_and_drag())
+        .wrap_mode(wrap_mode);
+    ui.add(label)
+}
+
+/// Render one log line with Notepad++-style syntax coloring for `lang`.
+/// Same selection/portion/highlight semantics as [`render_log_line`]; syntax
+/// spans sit between the timestamp prefix (priority 0) and user rules
+/// (priority 1+): syntax loses to user highlights, wins over base text.
+#[allow(clippy::too_many_arguments)]
+pub fn render_log_line_syntax(
+    ui: &mut egui::Ui,
+    text: &str,
+    kind: LineKind,
+    dark: bool,
+    rules: &[CompiledRule],
+    selected: bool,
+    wrap_width: Option<f32>,
+    portion: Option<(u32, u32)>,
+    lang: crate::engine::langdet::SourceLang,
+) -> egui::Response {
+    use crate::engine::langdet::{tokenize, TokKind};
+    if text.is_empty() {
+        return ui.label(" ");
+    }
+    if is_stack_trace(text) {
+        // Stack frames stay dim regardless of language.
+        return render_log_line(ui, text, kind, dark, rules, selected, wrap_width, portion);
+    }
+    let base = if selected && portion.is_none() {
+        ui.visuals().selection.stroke.color
+    } else {
+        color_for_theme(kind, dark)
+    };
+    let font_id = mono_font_id(ui.ctx());
+    let mut job = egui::text::LayoutJob::default();
+    let wrap_mode = if let Some(w) = wrap_width {
+        job.wrap.max_width = w;
+        job.wrap.break_anywhere = true;
+        egui::TextWrapMode::Wrap
+    } else {
+        job.wrap.max_width = f32::INFINITY;
+        egui::TextWrapMode::Extend
+    };
+
+    let (portion_b_start, portion_b_end) = if let Some((cs, ce)) = portion {
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        let lo = (cs.min(ce) as usize).min(chars.len());
+        let hi = (cs.max(ce) as usize).min(chars.len());
+        let b_start = if lo < chars.len() { chars[lo].0 } else { text.len() };
+        let b_end = if hi < chars.len() { chars[hi].0 } else { text.len() };
+        (b_start, b_end)
+    } else {
+        (0, 0)
+    };
+
+    let sel_bg = if dark {
+        egui::Color32::from_rgb(45, 80, 135)
+    } else {
+        egui::Color32::from_rgb(185, 215, 250)
+    };
+    let sel_fg = if dark {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::BLACK
+    };
+
+    let portion_b = portion.map(|_| (portion_b_start, portion_b_end));
+    let push_span = |job: &mut egui::text::LayoutJob, sub_text: &str, byte_start: usize, fg: egui::Color32| {
+        push_span_shared(job, &font_id, sub_text, byte_start, fg, portion_b, (sel_fg, sel_bg), dark);
+    };
+
+    let ts = ts_prefix_len(text);
+    // Whole-line user rules still win over everything (first match).
+    for r in rules {
+        if r.whole_line && !r.find_spans(text).is_empty() {
+            let col = r.span_color(dark, text);
+            push_span(&mut job, text, 0, col);
+            let label = egui::Label::new(job)
+                .selectable(false)
+                .sense(egui::Sense::click_and_drag())
+                .wrap_mode(wrap_mode);
+            return ui.add(label);
+        }
+    }
+
+    // Collect: syntax spans (prio 1) + user rules (prio 2+), timestamp wins all.
+    let toks: Vec<(usize, usize, TokKind)> = if ts >= text.len() {
+        Vec::new()
+    } else {
+        tokenize(lang, &text[ts..])
+            .into_iter()
+            .map(|(s, e, k)| (s + ts, e + ts, k))
+            .collect()
+    };
+    let mut all: Vec<(usize, usize, u32, egui::Color32)> = toks
+        .into_iter()
+        .map(|(s, e, k)| (s, e, 1u32, token_color(k, dark)))
+        .collect();
+    for (ri, r) in rules.iter().enumerate() {
+        if r.whole_line {
+            continue;
+        }
+        for (s, e) in r.find_spans(text) {
+            if e <= ts {
+                continue;
+            }
+            let (s, e) = (s.max(ts), e);
+            let c = r.span_color(dark, text.get(s..e).unwrap_or(""));
+            all.push((s, e, 2 + ri as u32, c));
+        }
+    }
+    all.sort_by_key(|a| (a.0, a.2));
+    let mut kept: Vec<(usize, usize, u32, egui::Color32)> = Vec::new();
+    for (s, e, p, c) in all {
+        if let Some(last) = kept.last() {
+            if s < last.1 {
+                if p > last.2 {
+                    kept.pop();
+                } else {
+                    continue;
+                }
+            }
+        }
+        kept.push((s, e, p, c));
+    }
+
+    let mut pos = 0;
+    if ts > 0 {
+        push_span(&mut job, &text[..ts], 0, time_color(dark));
+        pos = ts;
+    }
+    for (s, e, _p, c) in kept {
+        if s > pos {
+            push_span(&mut job, &text[pos..s], pos, base);
+        }
+        push_span(&mut job, &text[s..e], s, c);
+        pos = e;
+    }
+    if pos < text.len() {
+        push_span(&mut job, &text[pos..], pos, base);
+    }
+    let label = egui::Label::new(job)
+        .selectable(false)
+            .sense(egui::Sense::click_and_drag())
         .wrap_mode(wrap_mode);
     ui.add(label)
 }

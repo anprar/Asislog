@@ -32,7 +32,9 @@ impl AsisLogApp {
     pub(crate) fn focus_state(&self, ctx: &egui::Context) -> (bool, bool) {
         let field = ["cari", "saring", "tandai-saring", "qf"]
             .iter()
-            .any(|id| ctx.memory(|m| m.focused() == Some(egui::Id::new(*id))));
+            .any(|id| ctx.memory(|m| m.focused() == Some(egui::Id::new(*id))))
+            // Any other focused text field (non-modal panels) also owns keys.
+            || ctx.wants_keyboard_input();
         let dialog = self.hl_open
             || self.preset_save_open
             || self.rename_open
@@ -43,16 +45,16 @@ impl AsisLogApp {
             || self.scratch_open
             || self.palette_open
             || self.zen_search_open
-            || self.hist_panel_open
-            || self.top_n_open
-            || self.hex_peek_open
             || self.options_open
             || self.confirm.is_some()
             || self.global_error.is_some()
+            // Non-modal panels (histogram, Top-N, Hex Peek, QuickFind) do
+            // NOT block wheel/arrow scrolling or F3; typing in their text
+            // fields is still guarded by the focus check above.
             || self
                 .tabs
                 .get(self.current)
-                .map(|t| t.goto_open || t.export_open || t.scope_open || t.qf_open)
+                .map(|t| t.goto_open || t.export_open || t.scope_open)
                 .unwrap_or(false);
         (field, dialog)
     }
@@ -498,6 +500,9 @@ impl AsisLogApp {
         let mut fail = 0;
         for i in targets {
             let tab = &mut self.tabs[i];
+            // Timestamp jumps run in the background: the dialog stays open
+            // with a "searching" note and closes when the job lands.
+            let mut keep_open = false;
             let r: Result<(), String> = match parse_goto(&input) {
                 Ok(GotoTarget::Line(n)) => {
                     let max = if tab.doc.index.complete {
@@ -519,19 +524,24 @@ impl AsisLogApp {
                     tab.nav_to(ln);
                     Ok(())
                 }
-                Ok(GotoTarget::Timestamp(ts)) => match goto_timestamp(tab, &ts) {
-                    Ok(ln) => {
-                        tab.nav_to(ln);
+                Ok(GotoTarget::Timestamp(ts)) => match Doc::parse_timestamp_prefix(&ts) {
+                    Some(t) => {
+                        tab.start_time_jump(t);
+                        keep_open = true;
                         Ok(())
                     }
-                    Err(e) => Err(e),
+                    None => goto_substring_linear(tab, &ts).map(|ln| tab.nav_to(ln)),
                 },
                 Err(e) => Err(e),
             };
             match r {
                 Ok(()) => {
-                    tab.goto_msg.clear();
-                    tab.goto_open = false;
+                    if keep_open {
+                        tab.goto_msg = String::from("Mencari cap waktu di latar…");
+                    } else {
+                        tab.goto_msg.clear();
+                        tab.goto_open = false;
+                    }
                     ok += 1;
                 }
                 Err(e) => {
@@ -547,101 +557,6 @@ impl AsisLogApp {
         if all {
             self.global_status = format!("Lompat ke semua tab: {} ok, {} gagal.", ok, fail);
         }
-    }
-}
-
-/// Timestamp jump: binary search bila monotonik, else linear dengan timeout.
-pub(crate) fn goto_timestamp(tab: &mut TabState, ts: &str) -> Result<u64, String> {
-    // Parse target as unix seconds; unparseable prefix falls back to linear.
-    let target = Doc::parse_timestamp_prefix(ts);
-    let target = match target {
-        Some(t) => t,
-        None => {
-            // Fallback: cari substring linear (timeout 3 dtk).
-            return goto_substring_linear(tab, ts);
-        }
-    };
-    let total = if tab.doc.index.complete {
-        tab.doc.index.total_lines
-    } else {
-        tab.doc.line_count_estimate().min(2_000_000)
-    };
-    if total == 0 {
-        return Err(String::from("File kosong."));
-    }
-    // Sample first/last parsed times.
-    let first = (1..=total.min(200))
-        .filter_map(|ln| tab.doc.get_line_text(ln))
-        .filter_map(|s| Doc::parse_timestamp_prefix(&s))
-        .next();
-    let last = (total.saturating_sub(200).max(1)..=total)
-        .rev()
-        .filter_map(|ln| tab.doc.get_line_text(ln))
-        .filter_map(|s| Doc::parse_timestamp_prefix(&s))
-        .next();
-    let monotonic = match (first, last) {
-        (Some(a), Some(b)) => a <= b,
-        _ => false,
-    };
-    if monotonic {
-        // binary search lines
-        let mut lo = 1u64;
-        let mut hi = total;
-        let mut best: Option<u64> = None;
-        let start = Instant::now();
-        while lo <= hi {
-            if start.elapsed() > Duration::from_secs(5) {
-                break;
-            }
-            let mid = lo + (hi - lo) / 2;
-            let t = tab
-                .doc
-                .get_line_text(mid)
-                .and_then(|s| Doc::parse_timestamp_prefix(&s));
-            match t {
-                Some(v) if v < target => lo = mid + 1,
-                Some(v) if v > target => {
-                    best = Some(mid);
-                    hi = mid.saturating_sub(1);
-                    if hi == 0 {
-                        break;
-                    }
-                }
-                Some(_) => return Ok(mid),
-                None => {
-                    // baris tanpa cap waktu: cari tetangga terdekat (langkah kecil)
-                    // Sederhana: geser lo maju.
-                    lo = mid + 1;
-                    if lo > total {
-                        break;
-                    }
-                }
-            }
-        }
-        best.ok_or_else(|| String::from("Cap waktu tidak ditemukan."))
-    } else {
-        // linear dengan timeout
-        let start = Instant::now();
-        let mut ln = 1u64;
-        while ln <= total {
-            if start.elapsed() > Duration::from_secs(3) {
-                return Err(String::from(
-                    "Pencarian waktu kehabisan waktu — hasil sebagian tidak ditemukan.",
-                ));
-            }
-            if let Some(s) = tab.doc.get_line_text(ln) {
-                if let Some(v) = Doc::parse_timestamp_prefix(&s) {
-                    if v >= target {
-                        return Ok(ln);
-                    }
-                }
-            }
-            ln += 1;
-            if ln > 500_000 {
-                break;
-            }
-        }
-        Err(String::from("Cap waktu tidak ditemukan."))
     }
 }
 
@@ -850,6 +765,7 @@ pub(crate) fn key_index(k: &str) -> usize {
         .unwrap_or(0)
 }
 
+#[allow(dead_code)] // kept for locale tooling / tests
 pub(crate) fn color_name_id(key: &str) -> &'static str {
     highlight_keys()
         .iter()
@@ -894,52 +810,14 @@ pub(crate) fn apply_time_range(tab: &mut TabState, start: &str, end: &str) -> Re
     if t1 < t0 {
         return Err(String::from("Waktu akhir harus setelah waktu awal."));
     }
-    let total = if tab.doc.index.complete {
-        tab.doc.index.total_lines
-    } else {
-        tab.doc.line_count_estimate().min(2_000_000)
-    };
-    if total == 0 {
+    if tab.doc.byte_len() == 0 {
         return Err(String::from("File kosong."));
     }
-    let lo = goto_timestamp(tab, start.trim())?;
-    // Batas atas: baris pertama >= t1 (atau total bila tak ketemu).
-    let mut hi = match goto_timestamp(tab, end.trim()) {
-        Ok(l) => {
-            // Samakan presisi: bila baris l tepat == t1, ikutkan; bila sudah
-            // melewati t1, mundur satu baris.
-            match tab
-                .doc
-                .get_line_text(l)
-                .and_then(|s| Doc::parse_timestamp_prefix(&s))
-            {
-                Some(v) if v > t1 => l.saturating_sub(1).max(lo),
-                _ => l,
-            }
-        }
-        Err(_) => total,
-    };
-    hi = hi.min(total);
-    if hi < lo {
-        return Err(String::from("Rentang kosong pada file ini."));
-    }
-    const CAP: u64 = 2_000_000;
-    let mut truncated = false;
-    if hi - lo + 1 > CAP {
-        hi = lo + CAP - 1;
-        truncated = true;
-    }
-    tab.doc.filter_map = crate::engine::LineSet::from_lines(lo..=hi);
-    tab.doc.filter_active = true;
-    tab.doc.filter = parse_filter("", tab.case_sensitive);
-    tab.doc.filter.raw = format!("waktu {} s.d. {}", start.trim(), end.trim());
-    tab.top_row = 0;
-    tab.nav_to(lo);
-    Ok(format!(
-        "Rentang waktu: {} baris{}.",
-        format_count(hi - lo + 1),
-        if truncated { " (dibatasi 2 jt)" } else { "" }
-    ))
+    // Background job (bisection / parallel scan); the filter is applied
+    // when it lands (TabState::poll_jump). No 2M-line cap: the window is a
+    // roaring run container.
+    tab.start_time_range(t0, t1, format!("waktu {} s.d. {}", start.trim(), end.trim()));
+    Ok(String::from("Mencari rentang waktu di latar…"))
 }
 
 // ---------- P1-6: extend search from selection (klogg Shift+A/E/R) ----------
@@ -971,7 +849,7 @@ fn selection_text(tab: &mut TabState) -> Option<String> {
 /// Escape query sesuai mode (regex on/off; boolean pakai kutip bila ber-spasi).
 fn extend_query(tab: &TabState, sel: &str, mode: ExtendMode) -> String {
     match mode {
-        ExtendMode::Replace => tab.regex_on.then(|| regex::escape(sel)).unwrap_or_else(|| sel.to_string()),
+        ExtendMode::Replace => if tab.regex_on { regex::escape(sel) } else { sel.to_string() },
         ExtendMode::Add => {
             if tab.regex_on {
                 format!("{}|{}", tab.search_text, regex::escape(sel))

@@ -22,6 +22,8 @@ pub enum Tema {
     SolarTerang,
     /// Monokai (gelap kehangatan editor).
     Monokai,
+    /// Ultra gelap (gaya UltraEdit: abu arang + aksen biru).
+    UltraGelap,
 }
 
 impl Tema {
@@ -37,6 +39,7 @@ impl Tema {
             Tema::SolarGelap,
             Tema::SolarTerang,
             Tema::Monokai,
+            Tema::UltraGelap,
         ]
     }
 
@@ -58,6 +61,7 @@ impl Tema {
             Tema::SolarGelap => "Solarized gelap",
             Tema::SolarTerang => "Solarized terang",
             Tema::Monokai => "Monokai",
+            Tema::UltraGelap => "Ultra gelap",
         })
     }
 
@@ -73,6 +77,7 @@ impl Tema {
             Tema::SolarGelap => "solar_dark",
             Tema::SolarTerang => "solar_light",
             Tema::Monokai => "monokai",
+            Tema::UltraGelap => "ultra_dark",
         }
     }
 
@@ -86,6 +91,7 @@ impl Tema {
             "solar_dark" => Tema::SolarGelap,
             "solar_light" => Tema::SolarTerang,
             "monokai" => Tema::Monokai,
+            "ultra_dark" => Tema::UltraGelap,
             _ => Tema::Sistem,
         }
     }
@@ -98,7 +104,8 @@ impl Tema {
             | Tema::KontrasTinggi
             | Tema::SenjaBiru
             | Tema::SolarGelap
-            | Tema::Monokai => true,
+            | Tema::Monokai
+            | Tema::UltraGelap => true,
             Tema::Terang | Tema::TerangKontras | Tema::SolarTerang => false,
             Tema::Sistem => true,
         }
@@ -185,6 +192,22 @@ impl Tema {
                 v.selection.stroke.color = egui::Color32::WHITE;
                 v.warn_fg_color = egui::Color32::from_rgb(253, 151, 31);
                 v.error_fg_color = egui::Color32::from_rgb(249, 38, 114);
+                v
+            }
+            Tema::UltraGelap => {
+                // Gaya UltraEdit: arang netral, teks hangat terang,
+                // seleksi biru baja, hover/active abu berlapis.
+                let mut v = egui::Visuals::dark();
+                v.panel_fill = egui::Color32::from_rgb(45, 45, 48);
+                v.extreme_bg_color = egui::Color32::from_rgb(30, 30, 32);
+                v.code_bg_color = egui::Color32::from_rgb(30, 30, 32);
+                v.override_text_color = Some(egui::Color32::from_rgb(220, 220, 220));
+                v.selection.bg_fill = egui::Color32::from_rgb(38, 79, 120);
+                v.selection.stroke.color = egui::Color32::WHITE;
+                v.widgets.hovered.bg_fill = egui::Color32::from_rgb(62, 62, 66);
+                v.widgets.active.bg_fill = egui::Color32::from_rgb(80, 80, 86);
+                v.warn_fg_color = egui::Color32::from_rgb(255, 200, 90);
+                v.error_fg_color = egui::Color32::from_rgb(255, 120, 120);
                 v
             }
         }

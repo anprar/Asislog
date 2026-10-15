@@ -144,6 +144,10 @@ pub struct Config {
     /// Riwayat query SQL-lite (terbaru dulu, maks 30).
     #[serde(default)]
     pub sql_history: Vec<String>,
+    /// Reference time zone (minutes east of UTC) for merge / jump / SQL:
+    /// explicit-offset stamps convert into it, naive stamps are taken as it.
+    #[serde(default)]
+    pub ref_tz_offset_min: i32,
 }
 
 fn default_follow_ms() -> u64 {
@@ -323,6 +327,10 @@ pub struct SessionTab {
     /// Custom tab label (None = file name). P1-15 rename.
     #[serde(default)]
     pub alias: Option<String>,
+    /// Syntax mode key (LangSel::key): "auto" / "off" / language key.
+    /// None on legacy sessions = auto (default behavior unchanged).
+    #[serde(default)]
+    pub syntax: Option<String>,
 }
 
 /// Full workspace session (tabs + theme + active tab).
@@ -472,7 +480,44 @@ pub fn load() -> Config {
         Ok(t) => t,
         Err(_) => return Config::default(),
     };
-    serde_json::from_str(&text).unwrap_or_default()
+    match serde_json::from_str(&text) {
+        Ok(c) => c,
+        Err(_) => {
+            // Keep the unreadable file for recovery instead of letting the
+            // next save silently overwrite every setting.
+            let _ = std::fs::copy(&p, p.with_extension("json.corrupt"));
+            Config::default()
+        }
+    }
+}
+
+/// Atomic text write: temp file in the same directory, then rename.
+pub fn write_atomic(p: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let tmp = p.with_extension("tmp-write");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, p).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Per-user cache directory for index sidecars (never next to the log:
+/// read-only dirs, /var/log and network shares stay untouched).
+pub fn cache_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var("LOCALAPPDATA")
+            .or_else(|_| std::env::var("APPDATA"))
+            .ok()
+            .map(|a| PathBuf::from(a).join("AsisLog").join("idx"))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var("XDG_CACHE_HOME")
+            .ok()
+            .map(PathBuf::from)
+            .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".cache")))
+            .map(|c| c.join("asislog").join("idx"))
+    }
 }
 
 pub fn save(cfg: &Config) -> Result<(), String> {
@@ -485,7 +530,7 @@ pub fn save(cfg: &Config) -> Result<(), String> {
     }
     let text =
         serde_json::to_string_pretty(cfg).map_err(|e| format!("Gagal menyusun config: {}", e))?;
-    std::fs::write(&p, text).map_err(|e| format!("Gagal menulis config: {}", e))
+    write_atomic(&p, &text).map_err(|e| format!("Gagal menulis config: {}", e))
 }
 
 #[cfg(test)]
@@ -552,6 +597,7 @@ mod tests {
             active_parser: None,
             custom_cols: Vec::new(),
             sql_history: Vec::new(),
+            ref_tz_offset_min: 420,
         };
         let s = serde_json::to_string(&cfg).unwrap();
         let back: Config = serde_json::from_str(&s).unwrap();
@@ -616,10 +662,10 @@ mod tests {
             encoding: Some("utf8".into()),
             scope: None,
             view_mode: Some("Hasil".into()),
-            range: None,
-            archive: Some("c:/a.zip".into()),
+            range: None,            archive: Some("c:/a.zip".into()),
             alias: Some("DB".into()),
-            }],
+            syntax: Some("sql".into()),
+        }],
             current: 0,
             tema: Some("dark".into()),
         };

@@ -1,5 +1,6 @@
 // English comments: library root (engine testable without window).
 pub mod app;
+pub mod cli;
 pub mod engine;
 pub mod i18n;
 pub mod store;

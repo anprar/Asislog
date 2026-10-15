@@ -185,7 +185,7 @@ impl AsisLogApp {
                     ui.separator();
                     ui.strong(lang.tr("Batas & catatan jujur:"));
                     ui.weak(lang.tr(
-                        "SQL-lite: maks 2 jt baris pertama · Gabung timeline: 200 rb baris/file · Regex fancy: 256 KB/baris · Hyperscan/Vectorscan tidak tersedia di Windows (NO-GO). Ekspor streaming tanpa batas tampil.",
+                        "SQL-lite: seluruh file, paralel (grup maks 200 rb) · Gabung timeline: seluruh baris (k-way, tanpa batas) · Regex fancy: 256 KB/baris · Hyperscan/Vectorscan tidak tersedia di Windows (NO-GO). Ekspor streaming tanpa batas tampil.",
                     ));
                     ui.separator();
                     ui.strong(lang.tr("Log fitur (CHANGELOG.md):"));

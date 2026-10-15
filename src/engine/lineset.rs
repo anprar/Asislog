@@ -30,6 +30,18 @@ impl LineSet {
         Self { inner }
     }
 
+    /// Contiguous range [lo, hi] (roaring run container: O(1)-ish memory,
+    /// no per-line iteration — a 300M-line time window is instant).
+    pub fn from_range(lo: u64, hi: u64) -> Self {
+        let mut inner = RoaringBitmap::new();
+        let lo = u32::try_from(lo).unwrap_or(u32::MAX);
+        let hi = u32::try_from(hi).unwrap_or(u32::MAX);
+        if lo <= hi {
+            inner.insert_range(lo..=hi);
+        }
+        Self { inner }
+    }
+
     /// Number of stored lines.
     pub fn len(&self) -> u64 {
         self.inner.len()

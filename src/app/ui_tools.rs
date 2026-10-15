@@ -52,13 +52,23 @@ impl AsisLogApp {
 
 impl AsisLogApp {
     pub(crate) fn render_tools(&mut self, ctx: &egui::Context, cur_idx: usize) {
-        // ---- Baris 1: file & navigasi ----
+        // ---- Baris konteks file: ramping 1 baris, anti-bertumpuk ----
+        // Seluruh kontrol dalam ScrollArea mendatar (tidak wrap vertikal)
+        // agar ruang vertikal hemat dan fokus tetap ke kolom Cari.
         let lang = self.lang;
         let mut sess_touch = false;
         egui::TopBottomPanel::top("tools").show(ctx, |ui| {
             let tab = &mut self.tabs[cur_idx];
-            ui.horizontal_wrapped(|ui| {
-                // Encoding override (tanpa label teks: kotaknya menjelaskan sendiri).
+            egui::ScrollArea::horizontal()
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                // Satu baris datar: grup kecil berseparator
+                // (Konteks | Navigasi | Alat | LIVE). Tanpa caption baris
+                // kedua agar tak ada grup yang memuai dan mendorong opsi
+                // lain keluar layar (scroll hanya bila jendela sempit).
+                ui.horizontal(|ui| {
+                ui.weak(egui::RichText::new(lang.tr("Konteks:")).small());
+                // Encoding override (kotaknya menjelaskan sendiri).
                 egui::ComboBox::from_id_salt("enc")
                     .selected_text(tab.doc.encoding().label())
                     .show_ui(ui, |ui| {
@@ -67,6 +77,7 @@ impl AsisLogApp {
                             .clicked()
                         {
                             tab.doc.set_encoding_override(None);
+                            tab.restart_indexer();
                             tab.search_cache.clear();
                             tab.disp_cache.clear();
                             sess_touch = true;
@@ -77,6 +88,7 @@ impl AsisLogApp {
                                 .clicked()
                             {
                                 tab.doc.set_encoding_override(Some(*e));
+                                tab.restart_indexer();
                                 tab.search_cache.clear();
                                 tab.disp_cache.clear();
                                 sess_touch = true;
@@ -85,6 +97,69 @@ impl AsisLogApp {
                     })
                     .response
                     .on_hover_text(lang.tr("Encoding file (Otomatis = deteksi BOM + sampel)"));
+                // Syntax coloring (Sintaks): Auto (content detection) / Mati / fixed.
+                let sel_label = match tab.doc.lang_sel {
+                    crate::engine::langdet::LangSel::Auto => {
+                        // Resolve (cached) and remember for the label.
+                        let l = tab.doc.effective_lang();
+                        tab.lang_auto_label = if l == crate::engine::langdet::SourceLang::Plain {
+                            None
+                        } else {
+                            Some(l.label())
+                        };
+                        match tab.lang_auto_label {
+                            Some(name) => format!("{}: {}", lang.tr("Auto"), name),
+                            None => lang.tr("Auto").to_string(),
+                        }
+                    }
+                    crate::engine::langdet::LangSel::Off => lang.tr("Mati").to_string(),
+                    crate::engine::langdet::LangSel::Fixed(l) => l.label().to_string(),
+                };
+                egui::ComboBox::from_id_salt("syntax")
+                    .selected_text(sel_label)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(
+                                tab.doc.lang_sel == crate::engine::langdet::LangSel::Auto,
+                                lang.tr("Auto (deteksi isi)"),
+                            )
+                            .clicked()
+                        {
+                            tab.doc.lang_sel = crate::engine::langdet::LangSel::Auto;
+                            tab.lang_auto_label = None;
+                            sess_touch = true;
+                        }
+                        if ui
+                            .selectable_label(
+                                tab.doc.lang_sel == crate::engine::langdet::LangSel::Off,
+                                lang.tr("Mati (teks polos)"),
+                            )
+                            .clicked()
+                        {
+                            tab.doc.lang_sel = crate::engine::langdet::LangSel::Off;
+                            sess_touch = true;
+                        }
+                        ui.separator();
+                        for l in crate::engine::langdet::SourceLang::all() {
+                            if ui
+                                .selectable_label(
+                                    tab.doc.lang_sel == crate::engine::langdet::LangSel::Fixed(*l),
+                                    l.label(),
+                                )
+                                .clicked()
+                            {
+                                tab.doc.lang_sel = crate::engine::langdet::LangSel::Fixed(*l);
+                                sess_touch = true;
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(lang.tr(
+                        "Pewarnaan sintaks (Auto = deteksi isi file; pilih manual untuk memaksa)",
+                    ));
+                ui.separator();
+                // Grup Navigasi: lompat baris + riwayat lokasi + ekspor.
+                ui.weak(egui::RichText::new(lang.tr("Navigasi:")).small());
                 if ui
                     .button(lang.tr("Ke baris…"))
                     .on_hover_text(lang.tr("Ke nomor baris, persen, akhir, atau cap waktu (Ctrl+G)"))
@@ -111,8 +186,8 @@ impl AsisLogApp {
                 {
                     tab.export_open = true;
                 }
-                // Progressive disclosure: secondary tools collapse into Alat ▾
-                // so the first-run chrome stays short (search stays dominant).
+                ui.separator();
+                // Grup Alat: perkakas sekunder dalam satu submenu.
                 let mut open_marks = false;
                 let mut open_hl = false;
                 let mut open_scratch = false;
@@ -147,9 +222,9 @@ impl AsisLogApp {
                 if toggle_analyze {
                     self.analyze_open = !self.analyze_open;
                 }
-                // Toggle LIVE: tiga status selaras dengan bilah status
-                // (LIVE aktif / LIVE dijeda / mati). Klik saat jeda = lanjut.
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.separator();
+                // Grup LIVE: pantau ekor file (selaras bilah status).
+                {
                     let stuck = tab.doc.follow && tab.doc.stick_bottom;
                     let paused = tab.doc.follow && !tab.doc.stick_bottom;
                     let (label, tip) = if stuck {
@@ -176,8 +251,9 @@ impl AsisLogApp {
                         tab.last_follow_poll = Instant::now();
                         sess_touch = true;
                     }
-                });
-            });
+                }
+                }); // tutup ui.horizontal satu baris
+            }); // tutup ScrollArea mendatar
         });
         if sess_touch {
             self.session_dirty = true;

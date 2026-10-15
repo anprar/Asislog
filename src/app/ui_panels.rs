@@ -411,6 +411,12 @@ impl AsisLogApp {
             let live = kept_view.is_none();
             if total == 0 {
                 ui.label(lang.tr("Belum ada hasil. Ketik kata kunci di kolom Cari."));
+            } else if split && live {
+                // Bagi (klogg-style filtered view): every hit line rendered like
+                // the main log (gutter, level/syntax colors, inline matches),
+                // two-way synced: click => main view jumps; moving the main
+                // selection scrolls this pane to the nearest hit.
+                self.render_split_pane(ui, cur_idx, total);
             } else {
                 let row_h = self.row_h();
                 egui::ScrollArea::vertical()
@@ -469,5 +475,79 @@ impl AsisLogApp {
                     });
             }
         });
+    }
+
+    /// Lower pane of the Bagi (split) mode: the hit lines as a real log view.
+    fn render_split_pane(&mut self, ui: &mut egui::Ui, cur_idx: usize, total: usize) {
+        let dark = ui.visuals().dark_mode;
+        let rules = self.hl_compiled.clone();
+        let row_h = self.row_h();
+        let pitch = row_h + ui.spacing().item_spacing.y;
+        let tab = &mut self.tabs[cur_idx];
+        let sel_line = tab.selected_line;
+        let digits = tab.doc.hits.last().map(|h| h.line.to_string().len()).unwrap_or(4).max(4);
+        let mut sa = egui::ScrollArea::both().id_salt(("split_pane", cur_idx)).auto_shrink([false, false]);
+        if tab.split_synced_line != sel_line {
+            tab.split_synced_line = sel_line;
+            let idx = tab.doc.hits.partition_point(|h| h.line < sel_line).min(total.saturating_sub(1));
+            let rows_vis = (ui.available_height() / pitch).max(1.0) as usize;
+            sa = sa.vertical_scroll_offset(idx.saturating_sub(rows_vis / 2) as f32 * pitch);
+        }
+        let mut jump: Option<usize> = None;
+        sa.show_rows(ui, row_h, total, |ui, range| {
+            ui.style_mut().interaction.selectable_labels = false;
+            for i in range {
+                let Some(h) = tab.doc.hits.get(i).cloned() else { continue };
+                let (text, total_b, trunc) =
+                    tab.doc.get_line_head(h.line, crate::engine::HEAD_BYTES).unwrap_or_default();
+                let mut text = text;
+                if trunc {
+                    text.push_str(&format!(
+                        " …(+{} B)",
+                        crate::engine::format_count(total_b.saturating_sub(text.len() as u64))
+                    ));
+                }
+                let disp = tab.display_cached(h.line, &text);
+                let kind = viewer::classify(&disp);
+                let bg = if tab.current_hit == Some(i) {
+                    viewer::bg_for_current_match_theme(dark)
+                } else if h.line == sel_line {
+                    viewer::bg_for_selection(dark)
+                } else {
+                    egui::Color32::TRANSPARENT
+                };
+                let spans = tab.match_spans(&disp);
+                let clicked = egui::Frame::new()
+                    .fill(bg)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let g = ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("{:>w$}", h.line, w = digits))
+                                        .monospace()
+                                        .color(viewer::gutter_color(dark)),
+                                )
+                                .selectable(false)
+                                .sense(egui::Sense::click()),
+                            );
+                            ui.separator();
+                            let t = viewer::with_row_matches(spans, || {
+                                viewer::render_log_line(ui, &disp, kind, dark, &rules, false, None, None)
+                            });
+                            g.clicked() || t.clicked()
+                        })
+                        .inner
+                    })
+                    .inner;
+                if clicked {
+                    jump = Some(i);
+                }
+            }
+        });
+        if let Some(i) = jump {
+            tab.jump_to_hit(i);
+            // The click itself must not re-scroll this pane.
+            tab.split_synced_line = tab.selected_line;
+        }
     }
 }

@@ -739,7 +739,7 @@ mod tests {
             "[A-Z]+", "[^ ]+", "\\Qa.b\\E", "x?", "y*", "z+", "ab{2}", "q{0,2}",
         ];
         const WRAP: &[&str] = &["", "", "", "(?:", "(", "(?<=ERROR)", "(?!DEBUG)", "(?i)"];
-        let mut checked = 0usize;
+        let mut _checked = 0usize;
         let mut filtering = 0usize;
         for _ in 0..1500 {
             // 1-3 atoms joined, optionally wrapped / alternated.
@@ -784,7 +784,7 @@ mod tests {
                     filtering += 1;
                 }
                 if !pre.passes(line.as_bytes()) {
-                    checked += 1;
+                    _checked += 1;
                     assert!(
                         !re.is_match(&line).unwrap_or(false),
                         "FUZZ-UNSOUND: {:?} (cs={}) skipped but matches {:?}",

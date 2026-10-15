@@ -10,13 +10,18 @@ pub mod archive;
 pub mod decode;
 pub mod fancypre;
 pub mod filter;
+pub mod formats;
 pub mod follow;
 pub mod index;
 pub mod jsonlog;
+pub mod langdet;
 pub mod lineset;
 pub mod marks;
 pub mod merge;
 pub mod mmap;
+pub mod paged;
+pub mod timejump;
+pub mod timeline;
 pub mod parser;
 pub mod query;
 pub mod scratch;
@@ -29,6 +34,7 @@ pub mod wideline;
 
 pub use decode::Encoding;
 pub use filter::ParsedFilter;
+pub use langdet::LangSel;
 pub use index::SparseIndex;
 pub use lineset::LineSet;
 pub use search::Hit;
@@ -48,6 +54,12 @@ pub const HEAD_BYTES: usize = 16 * 1024;
 /// Raw lines above this size never enter the LRU (would evict everything
 /// useful and hoard heap); they re-decode on demand.
 pub const CACHE_ENTRY_MAX: usize = 256 * 1024;
+/// Max bytes of decoded text fed to language detection (auto mode).
+pub const LANG_DETECT_SAMPLE: usize = 256 * 1024;
+
+fn langdet_sample_bytes() -> usize {
+    LANG_DETECT_SAMPLE * 2 // worst-case UTF-16 growth + slack
+}
 
 /// One viewport row.
 #[derive(Clone, Debug)]
@@ -170,6 +182,15 @@ impl DecodedCache {
     }
 }
 
+/// Byte source of a Doc.
+enum Backing {
+    Empty,
+    /// Long-lived read-only mapping (default; fastest random access).
+    Mapped(Arc<memmap2::Mmap>),
+    /// Follow mode: positional reads + page cache, no long-lived mapping.
+    Paged(Arc<paged::PagedFile>),
+}
+
 /// One open file (one tab). Read-only.
 pub struct Doc {
     pub path: PathBuf,
@@ -185,6 +206,12 @@ pub struct Doc {
     pub is_binary: bool,
     /// User override (None = automatic).
     pub encoding_override: Option<Encoding>,
+    /// Syntax mode per tab (Auto / Off / fixed language). Auto resolves via
+    /// `langdet::detect` over a decoded head sample; resolved value + the
+    /// (size, encoding) it was computed from are cached here.
+    pub lang_sel: crate::engine::langdet::LangSel,
+    pub lang_resolved: crate::engine::langdet::SourceLang,
+    pub lang_cache_key: (u64, crate::engine::decode::Encoding),
     pub index: SparseIndex,
     pub search_gen: u64,
     pub hits: Vec<Hit>,
@@ -201,8 +228,11 @@ pub struct Doc {
     pub bookmarks: Vec<Bookmark>,
     /// Last Indonesian status/warning for this doc.
     pub status: String,
-    mmap: Option<Arc<memmap2::Mmap>>,
+    backing: Backing,
     cache: DecodedCache,
+    /// Memo: line start byte -> end byte, for lines longer than the
+    /// display head (full length scanned once, not every frame).
+    long_ends: std::sync::Mutex<std::collections::HashMap<u64, u64>>,
 }
 
 /// Jenis blok dump untuk salin/ekspor.
@@ -237,6 +267,9 @@ impl Doc {
                 detected: Encoding::Utf8,
                 bom_len: 0,
                 encoding_override: None,
+                lang_sel: crate::engine::langdet::LangSel::Auto,
+                lang_resolved: crate::engine::langdet::SourceLang::Plain,
+                lang_cache_key: (0, Encoding::Utf8),
                 is_binary: false,
                 index: SparseIndex {
                     checkpoints: Vec::new(),
@@ -257,8 +290,9 @@ impl Doc {
                 stick_bottom: false,
                 bookmarks: Vec::new(),
                 status: String::from("File kosong."),
-                mmap: None,
+                backing: Backing::Empty,
                 cache: DecodedCache::new(CACHE_CAP),
+                long_ends: Default::default(),
             });
         }
 
@@ -288,6 +322,9 @@ impl Doc {
             detected,
             bom_len,
             encoding_override: None,
+            lang_sel: crate::engine::langdet::LangSel::Auto,
+            lang_resolved: crate::engine::langdet::SourceLang::Plain,
+            lang_cache_key: (0, Encoding::Utf8),
             is_binary,
             index: SparseIndex::empty(),
             search_gen: 0,
@@ -302,8 +339,9 @@ impl Doc {
             stick_bottom: false,
             bookmarks: Vec::new(),
             status: String::from("Membuka… mengindeks latar."),
-            mmap: Some(Arc::new(m)),
+            backing: Backing::Mapped(Arc::new(m)),
             cache: DecodedCache::new(CACHE_CAP),
+            long_ends: Default::default(),
         };
         // Show first screen instantly: build a tiny provisional index from head
         // so line 1..N resolve before background indexer finishes.
@@ -330,13 +368,229 @@ impl Doc {
         // for provisional; background thread completes the rest).
         self.build_provisional_index();
         self.try_load_sidecar();
+        // Encoding change invalidates the decoded language sample.
+        self.lang_cache_key = (0, Encoding::Utf8);
+        if self.lang_sel == crate::engine::langdet::LangSel::Auto {
+            self.lang_resolved = crate::engine::langdet::SourceLang::Plain;
+        }
     }
 
-    pub fn data(&self) -> &[u8] {
-        match &self.mmap {
-            Some(m) => m.as_ref(),
-            None => &[],
+    /// Effective language for coloring: manual pick, or auto-detection over a
+    /// decoded head sample cached per (size, encoding). Never scans the whole
+    /// file — detection cost is bounded by `LANG_DETECT_SAMPLE` once per tab.
+    pub fn effective_lang(&mut self) -> crate::engine::langdet::SourceLang {
+        let sel = self.lang_sel;
+        if let crate::engine::langdet::LangSel::Fixed(l) = sel {
+            return l;
         }
+        if let crate::engine::langdet::LangSel::Off = sel {
+            return crate::engine::langdet::SourceLang::Plain;
+        }
+        let key = (self.size, self.encoding());
+        if self.lang_cache_key == key && self.lang_resolved != crate::engine::langdet::SourceLang::Plain
+        {
+            return self.lang_resolved;
+        }
+        let detected = self.detect_lang_now();
+        self.lang_cache_key = key;
+        self.lang_resolved = detected;
+        detected
+    }
+
+    /// One-shot detection over the mmap head (no cache write; caller decides).
+    fn detect_lang_now(&self) -> crate::engine::langdet::SourceLang {
+        use crate::engine::langdet;
+        if self.byte_len() == 0 {
+            return langdet::SourceLang::Plain;
+        }
+        let head = self.read_range(0, langdet_sample_bytes() as u64);
+        let raw: &[u8] = &head;
+        let enc = self.encoding();
+        // UTF-16 sample: drop the BOM then even-align before wide decoding.
+        let text = if enc.is_wide() {
+            let le = enc == Encoding::Utf16Le;
+            let bom_le = raw.len() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE && le;
+            let bom_be = raw.len() >= 2 && raw[0] == 0xFE && raw[1] == 0xFF && !le;
+            let start = if bom_le || bom_be { 2 } else { 0 };
+            let body = &raw[start..];
+            let aligned = &body[..body.len() - (body.len() % 2)];
+            crate::engine::decode::decode_bytes(aligned, enc)
+        } else {
+            crate::engine::decode::decode_bytes(raw, enc)
+        };
+        langdet::detect(&text)
+    }
+
+    /// Mapping for background jobs (keeps the bytes alive even if the tab
+    /// remaps). In follow (paged) mode a fresh TRANSIENT mapping is made for
+    /// the job's lifetime only.
+    pub fn mmap_arc(&self) -> Option<Arc<memmap2::Mmap>> {
+        match &self.backing {
+            Backing::Mapped(m) => Some(m.clone()),
+            Backing::Paged(p) if !p.is_empty() => mmap::open_mmap(&self.path).ok().map(Arc::new),
+            _ => None,
+        }
+    }
+
+    /// Whole-file bytes — ONLY for the long-lived mapping. Paged (follow)
+    /// docs return an empty slice: use [`Doc::with_data`] / [`Doc::read_range`].
+    pub fn data(&self) -> &[u8] {
+        match &self.backing {
+            Backing::Mapped(m) => m.as_ref(),
+            _ => &[],
+        }
+    }
+
+    /// Current byte length of the backing (mapping or paged file).
+    pub fn byte_len(&self) -> u64 {
+        match &self.backing {
+            Backing::Mapped(m) => m.len() as u64,
+            Backing::Paged(p) => p.len(),
+            Backing::Empty => 0,
+        }
+    }
+
+    /// Bytes [start, end) (clamped). Borrowed from the mapping, or read
+    /// through the page cache in follow mode.
+    pub fn read_range(&self, start: u64, end: u64) -> std::borrow::Cow<'_, [u8]> {
+        match &self.backing {
+            Backing::Mapped(m) => {
+                let e = (end as usize).min(m.len());
+                let s = (start as usize).min(e);
+                std::borrow::Cow::Borrowed(&m[s..e])
+            }
+            Backing::Paged(p) => std::borrow::Cow::Owned(p.read_range(start, end)),
+            Backing::Empty => std::borrow::Cow::Borrowed(&[]),
+        }
+    }
+
+    /// Run `f` over the whole file. Paged docs map TRANSIENTLY for the call
+    /// only (bulk ops: QuickFind, tail index, snap) — the writer is blocked
+    /// from truncating for milliseconds, not for the tab's lifetime.
+    pub fn with_data<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
+        match &self.backing {
+            Backing::Mapped(m) => f(m),
+            Backing::Paged(p) if !p.is_empty() => match mmap::open_mmap(&self.path) {
+                Ok(m) => f(&m),
+                Err(_) => f(&[]),
+            },
+            _ => f(&[]),
+        }
+    }
+
+    /// Mapping for an internal bulk scan: the long-lived one, or a
+    /// transient one in paged mode (dropped by the caller right after).
+    fn bulk_map(&self) -> Option<Arc<memmap2::Mmap>> {
+        match &self.backing {
+            Backing::Mapped(m) => Some(m.clone()),
+            Backing::Paged(_) => mmap::open_mmap(&self.path).ok().map(Arc::new),
+            Backing::Empty => None,
+        }
+    }
+
+    /// True while the doc reads through the paged backing (follow mode).
+    pub fn is_paged(&self) -> bool {
+        matches!(self.backing, Backing::Paged(_))
+    }
+
+    /// Follow on => paged backing (no long-lived mapping: writers can
+    /// truncate/copytruncate on Windows, no SIGBUS on shrink). Follow off
+    /// => back to the fast mapping. No-op when already in the right mode.
+    pub fn sync_backing(&mut self) {
+        let want_paged = self.follow;
+        match (&self.backing, want_paged) {
+            (Backing::Mapped(_), true) => {
+                if let Ok(p) = paged::PagedFile::open(&self.path) {
+                    self.backing = Backing::Paged(Arc::new(p));
+                    self.long_ends.lock().unwrap_or_else(|p| p.into_inner()).clear();
+                }
+            }
+            (Backing::Paged(_), false) => {
+                if let Ok(m) = mmap::open_mmap(&self.path) {
+                    self.backing = Backing::Mapped(Arc::new(m));
+                    self.long_ends.lock().unwrap_or_else(|p| p.into_inner()).clear();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Paged: start of the line `n` newlines after a known line start
+    /// `from_byte`, reading growing windows (checkpoint gaps are <= 64 KiB,
+    /// so one read nearly always suffices). None past EOF.
+    fn paged_nth_line_start(&self, p: &paged::PagedFile, from_byte: u64, n: u64) -> Option<u64> {
+        let enc = self.encoding();
+        let le = enc == Encoding::Utf16Le;
+        let mut win: u64 = 256 * 1024;
+        loop {
+            let end = (from_byte + win).min(p.len());
+            let buf = p.read_range(from_byte, end);
+            let mut seen = 0u64;
+            let mut hit: Option<usize> = None;
+            if enc.is_wide() {
+                let mut i = 0usize;
+                while i + 1 < buf.len() {
+                    let nl = if le { buf[i] == 0x0A && buf[i + 1] == 0 } else { buf[i] == 0 && buf[i + 1] == 0x0A };
+                    if nl {
+                        seen += 1;
+                        if seen == n {
+                            hit = Some(i + 2);
+                            break;
+                        }
+                    }
+                    i += 2;
+                }
+            } else {
+                for r in memchr::memchr_iter(b'\n', &buf) {
+                    seen += 1;
+                    if seen == n {
+                        hit = Some(r + 1);
+                        break;
+                    }
+                }
+            }
+            if let Some(rel) = hit {
+                let abs = from_byte + rel as u64;
+                return if abs >= p.len() { None } else { Some(abs) };
+            }
+            if end >= p.len() || win >= 256 * 1024 * 1024 {
+                return None;
+            }
+            win *= 4;
+        }
+    }
+
+    /// Paged: end (exclusive, before the newline) of the line at `start`,
+    /// scanning at most `max_scan` bytes. Returns (end, reached_true_end).
+    fn paged_line_end(&self, p: &paged::PagedFile, start: u64, max_scan: u64) -> (u64, bool) {
+        let enc = self.encoding();
+        let le = enc == Encoding::Utf16Le;
+        let mut pos = start;
+        let limit = start.saturating_add(max_scan).min(p.len());
+        while pos < limit {
+            let end = (pos + 1024 * 1024).min(limit);
+            let buf = p.read_range(pos, end);
+            if buf.is_empty() {
+                return (pos, true);
+            }
+            if enc.is_wide() {
+                let mut i = 0usize;
+                while i + 1 < buf.len() {
+                    let nl = if le { buf[i] == 0x0A && buf[i + 1] == 0 } else { buf[i] == 0 && buf[i + 1] == 0x0A };
+                    if nl {
+                        return (pos + i as u64, true);
+                    }
+                    i += 2;
+                }
+                pos += (buf.len() - buf.len() % 2) as u64;
+            } else {
+                if let Some(r) = memchr::memchr(b'\n', &buf) {
+                    return (pos + r as u64, true);
+                }
+                pos += buf.len() as u64;
+            }
+        }
+        (limit, limit >= p.len())
     }
 
     /// Total rows in current view (filter_map when filter active).
@@ -380,17 +634,39 @@ impl Doc {
 
     /// Byte range of 1-based line, or None.
     pub fn line_byte_range(&self, line_no: u64) -> Option<(u64, u64)> {
-        index::line_byte_range(self.data(), &self.index.checkpoints, line_no, self.encoding(), self.bom_len)
-            .or_else(|| {
-                // Fallback before index completes: sequential scan from 0 (only for
-                // nearby lines; goto_percent path uses byte snap instead).
-                if line_no <= 5000 {
-                    let full = index::build_full(self.data(), self.encoding(), self.bom_len);
-                    index::line_byte_range(self.data(), &full.checkpoints, line_no, self.encoding(), self.bom_len)
-                } else {
-                    None
-                }
-            })
+        let start = self.line_start_bounded(line_no)?;
+        let end = match &self.backing {
+            Backing::Paged(p) => self.paged_line_end(p, start, u64::MAX).0,
+            _ => index::line_end_offset(self.data(), start, self.encoding()),
+        };
+        Some((start, end))
+    }
+
+    /// Start byte of a line. While indexing, lines far past the last known
+    /// checkpoint return None instead of scanning gigabytes on the UI
+    /// thread (the row shows a placeholder until the indexer gets there).
+    fn line_start_bounded(&self, line_no: u64) -> Option<u64> {
+        if !self.index.complete {
+            let last = self.index.checkpoints.last().map(|c| c.0).unwrap_or(1);
+            if line_no > last + 4 * index::CHECKPOINT_LINES {
+                return None;
+            }
+        }
+        if let Backing::Paged(p) = &self.backing {
+            if line_no < 1 || p.is_empty() {
+                return None;
+            }
+            let bom = self.bom_len as u64;
+            if line_no == 1 {
+                return if bom < p.len() { Some(bom) } else { None };
+            }
+            let (cl, cb) = index::checkpoint_lookup(&self.index.checkpoints, line_no).unwrap_or((1, bom));
+            if cl == line_no {
+                return if cb < p.len() { Some(cb) } else { None };
+            }
+            return self.paged_nth_line_start(p, cb, line_no - cl);
+        }
+        index::byte_offset_of_line(self.data(), &self.index.checkpoints, line_no, self.encoding(), self.bom_len)
     }
 
     /// Decode one line (cached). Returns None when line unknown yet.
@@ -399,7 +675,8 @@ impl Doc {
             return Some(c);
         }
         let (s, e) = self.line_byte_range(line_no)?;
-        let bytes = self.data().get(s as usize..e as usize)?;
+        let owned = self.read_range(s, e);
+        let bytes: &[u8] = &owned;
         // Strip trailing \r (CRLF) for display.
         let end = if !bytes.is_empty() && bytes[bytes.len() - 1] == b'\r' && !self.encoding().is_wide() {
             &bytes[..bytes.len() - 1]
@@ -417,10 +694,33 @@ impl Doc {
     /// Bounded work for 100 MB lines; copy/export keep get_line_text
     /// (full). Bypasses the LRU (partials must not evict full entries).
     pub fn get_line_head(&self, line_no: u64, max_bytes: usize) -> Option<(String, u64, bool)> {
-        let (s, e) = self.line_byte_range(line_no)?;
-        let total = e.saturating_sub(s);
-        let take = (total as usize).min(max_bytes).min(e as usize - s as usize);
-        let bytes = self.data().get(s as usize..s as usize + take)?;
+        let s = self.line_start_bounded(line_no)?;
+        // Bounded end scan: a 100 MB line costs max_bytes+1, not 100 MB per
+        // frame. The full length is only resolved once the line is long
+        // (rare) and capped at 64 MiB of extra scan for the "+N B" label.
+        let (e_head, true_end) = match &self.backing {
+            Backing::Paged(p) => self.paged_line_end(p, s, max_bytes as u64 + 2),
+            _ => index::line_end_bounded(self.data(), s, self.encoding(), max_bytes + 1),
+        };
+        let total = if true_end {
+            e_head.saturating_sub(s)
+        } else {
+            let mut memo = self.long_ends.lock().unwrap_or_else(|p| p.into_inner());
+            if memo.len() > 4096 {
+                memo.clear();
+            }
+            let e = *memo.entry(s).or_insert_with(|| match &self.backing {
+                Backing::Paged(p) => self.paged_line_end(p, s, u64::MAX).0,
+                _ => index::line_end_offset(self.data(), s, self.encoding()),
+            });
+            e.saturating_sub(s)
+        };
+        let take = (total as usize).min(max_bytes);
+        let owned = self.read_range(s, s + take as u64);
+        if owned.len() < take {
+            return None; // file shrank under us (paged): next poll remaps
+        }
+        let bytes: &[u8] = &owned;
         let truncated = (total as usize) > max_bytes;
         // Strip \r only at a true line end, never mid-line cut.
         let end = if !truncated
@@ -488,6 +788,9 @@ impl Doc {
 
     /// Goto line -> byte offset (binary search checkpoints, then sequential scan).
     pub fn goto_line_byte(&self, line_no: u64) -> Option<u64> {
+        if self.is_paged() {
+            return self.line_start_bounded(line_no);
+        }
         index::byte_offset_of_line(
             self.data(),
             &self.index.checkpoints,
@@ -505,7 +808,7 @@ impl Doc {
             n.clamp(1, self.index.total_lines)
         } else {
             let b = index::goto_percent_byte(self.size, p, self.bom_len);
-            let snapped = index::snap_to_line_start(self.data(), b, self.encoding(), self.bom_len);
+            let snapped = self.snap_byte(b);
             // Convert snapped byte to approximate line via checkpoints (fallback estimate).
             if let Some((cl, cb)) = index::checkpoint_lookup(&self.index.checkpoints, u64::MAX) {
                 // rough: lines per byte from last checkpoint
@@ -517,9 +820,30 @@ impl Doc {
         }
     }
 
+    /// 1-based line containing byte `b`: checkpoint by byte (binary search)
+    /// + newline count over the gap (<= 64 KiB once indexed).
+    pub fn line_of_byte(&self, b: u64) -> u64 {
+        let b = b.min(self.byte_len());
+        let cps = &self.index.checkpoints;
+        let i = cps.partition_point(|&(_, cb)| cb <= b);
+        let (cl, cb) = if i == 0 { (1, self.bom_len as u64) } else { cps[i - 1] };
+        let cb = cb.min(b);
+        let gap = self.read_range(cb, b);
+        let nls = if self.encoding().is_wide() {
+            let le = self.encoding() == Encoding::Utf16Le;
+            gap.as_chunks::<2>().0.iter()
+                .filter(|u| if le { u[0] == 0x0A && u[1] == 0 } else { u[0] == 0 && u[1] == 0x0A })
+                .count() as u64
+        } else {
+            memchr::memchr_iter(b'\n', &gap).count() as u64
+        };
+        cl + nls
+    }
+
     /// Snap arbitrary byte to line start (for scrollbar-before-index).
     pub fn snap_byte(&self, byte: u64) -> u64 {
-        index::snap_to_line_start(self.data(), byte, self.encoding(), self.bom_len)
+        let (enc, bom) = (self.encoding(), self.bom_len);
+        self.with_data(|d| index::snap_to_line_start(d, byte, enc, bom))
     }
 
     /// Copy decoded range [line_start, line_end] capped at 16 MB.
@@ -870,24 +1194,52 @@ impl Doc {
         }
     }
 
-    pub fn sidecar_path(&self) -> PathBuf {
+    /// Legacy location (next to the log). Still read for compatibility,
+    /// never written any more.
+    pub fn legacy_sidecar_path(&self) -> PathBuf {
         let mut s = self.path.as_os_str().to_owned();
         s.push(".asisidx");
         PathBuf::from(s)
     }
 
+    /// Sidecar in the per-user cache dir, keyed by a stable FNV-1a hash of
+    /// the absolute path (falls back to the legacy path without a cache dir).
+    pub fn sidecar_path(&self) -> PathBuf {
+        let abs = std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in abs.to_string_lossy().as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        match crate::store::cache_dir() {
+            Some(dir) => dir.join(format!("{:016x}-{}.asisidx", h, sanitize_name(&self.file_name))),
+            None => self.legacy_sidecar_path(),
+        }
+    }
+
     pub fn try_load_sidecar(&mut self) {
-        let sc = self.sidecar_path();
-        if let Some(idx) = index::load_sidecar(&sc, self.size, self.mtime) {
-            // Validate checkpoints roughly (first must be (1, bom)).
-            self.index = idx;
-            self.status = String::from("Indeks sisi dimuat.");
+        let wide = self.encoding().is_wide();
+        for sc in [self.sidecar_path(), self.legacy_sidecar_path()] {
+            if let Some(idx) = index::load_sidecar_enc(&sc, self.size, self.mtime, wide) {
+                if idx.checkpoints.first().map(|c| c.1) == Some(self.bom_len as u64)
+                    || idx.checkpoints.is_empty()
+                {
+                    self.index = idx;
+                    self.status = String::from("Indeks sisi dimuat.");
+                    return;
+                }
+            }
         }
     }
 
     pub fn save_sidecar(&self) {
-        if self.index.complete && !self.index.checkpoints.is_empty() {
-            let _ = index::save_sidecar(&self.sidecar_path(), &self.index, self.size, self.mtime);
+        // Tiny files reindex instantly: no sidecar clutter for them.
+        if self.index.complete && !self.index.checkpoints.is_empty() && self.size >= 8 * 1024 * 1024 {
+            let p = self.sidecar_path();
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = index::save_sidecar_enc(&p, &self.index, self.size, self.mtime, self.encoding().is_wide());
         }
     }
 
@@ -903,6 +1255,22 @@ impl Doc {
         }
     }
 
+    /// Merge a partial background index (new checkpoints only). Keeps the
+    /// provisional head checkpoints; appends strictly increasing entries.
+    pub fn apply_index_delta(&mut self, delta: &[(u64, u64)], lines_so_far: u64, progress: f32) {
+        if self.index.complete {
+            return;
+        }
+        for &(l, b) in delta {
+            let last = self.index.checkpoints.last().copied().unwrap_or((0, 0));
+            if self.index.checkpoints.is_empty() || (l > last.0 && b > last.1) {
+                self.index.checkpoints.push((l, b));
+            }
+        }
+        self.index.total_lines = self.index.total_lines.max(lines_so_far);
+        self.index.progress = progress;
+    }
+
     /// Remap after file grew; caller must have updated size/mtime.
     pub fn remap(&mut self) -> Result<(), String> {
         let md = std::fs::metadata(&self.path)
@@ -910,7 +1278,7 @@ impl Doc {
         self.size = md.len();
         self.mtime = md.modified().ok();
         if self.size == 0 {
-            self.mmap = None;
+            self.backing = Backing::Empty;
             self.index = SparseIndex {
                 checkpoints: Vec::new(),
                 total_lines: 0,
@@ -921,10 +1289,17 @@ impl Doc {
             self.cache.clear();
             return Ok(());
         }
-        let m = mmap::open_mmap(&self.path)
-            .map_err(|e| format!("Gagal memetakan ulang '{}': {}", self.path.display(), e))?;
-        self.mmap = Some(Arc::new(m));
+        self.backing = if self.follow {
+            let p = paged::PagedFile::open(&self.path)
+                .map_err(|e| format!("Gagal memetakan ulang '{}': {}", self.path.display(), e))?;
+            Backing::Paged(Arc::new(p))
+        } else {
+            let m = mmap::open_mmap(&self.path)
+                .map_err(|e| format!("Gagal memetakan ulang '{}': {}", self.path.display(), e))?;
+            Backing::Mapped(Arc::new(m))
+        };
         self.cache.clear();
+        self.long_ends.lock().unwrap_or_else(|p| p.into_inner()).clear();
         Ok(())
     }
 
@@ -943,17 +1318,62 @@ impl Doc {
     /// Index only the new tail after append (remap already done).
     /// Scans from old_total_bytes to EOF counting newlines, appending checkpoints.
     pub fn index_tail(&mut self, old_bytes: u64, old_lines: u64) {
-        let mmap_clone = self.mmap.clone();
-        let data: &[u8] = match &mmap_clone {
-            Some(m) => m.as_ref(),
-            None => &[],
-        };
+        // Paged (follow) docs map transiently for this bulk scan only.
+        let holder = self.bulk_map();
+        let data: &[u8] = holder.as_deref().map(|m| &m[..]).unwrap_or(&[]);
         let enc = self.encoding();
         let bom_len = self.bom_len;
         if enc.is_wide() {
-            // Simplest correct fallback for wide: full rebuild (rare + still O(n) once).
-            let full = index::build_full(data, enc, bom_len);
-            self.index = full;
+            // Incremental: rescan from the last checkpoint (a true line start)
+            // to EOF. Exact regardless of old_lines; cost = tail only.
+            let le = enc == Encoding::Utf16Le;
+            let len = data.len();
+            let mut checkpoints = std::mem::take(&mut self.index.checkpoints);
+            if checkpoints.is_empty() {
+                checkpoints.push((1, bom_len as u64));
+            }
+            let (mut line, pos) = *checkpoints.last().unwrap_or(&(1, bom_len as u64));
+            let mut last = (line, pos);
+            let mut i = pos as usize;
+            if !(i.saturating_sub(bom_len)).is_multiple_of(2) {
+                i += 1;
+            }
+            let mut ends_nl = false;
+            while i + 1 < len {
+                let is_nl = if le {
+                    data[i] == 0x0A && data[i + 1] == 0x00
+                } else {
+                    data[i] == 0x00 && data[i + 1] == 0x0A
+                };
+                if is_nl {
+                    line += 1;
+                    let next = (i + 2) as u64;
+                    ends_nl = next >= len as u64;
+                    if next < len as u64
+                        && (line - last.0 >= index::CHECKPOINT_LINES || next - last.1 >= index::CHECKPOINT_BYTES)
+                    {
+                        checkpoints.push((line, next));
+                        last = (line, next);
+                    }
+                } else {
+                    ends_nl = false;
+                }
+                i += 2;
+            }
+            let total_lines = if len <= bom_len {
+                0
+            } else if ends_nl {
+                line - 1
+            } else {
+                line
+            };
+            self.index = SparseIndex {
+                checkpoints,
+                total_lines,
+                total_bytes: len as u64,
+                complete: true,
+                progress: 1.0,
+            };
             return;
         }
         let mut checkpoints = std::mem::take(&mut self.index.checkpoints);
@@ -967,21 +1387,17 @@ impl Doc {
         // newline means old_lines is exact; scanning newlines adds lines.
         let mut last = checkpoints.last().copied().unwrap_or((1, self.bom_len as u64));
         let start = (old_bytes as usize).min(data.len());
-        let mut i = start;
         // If old file did not end with newline and we continue, first newline ends `line`.
-        while i < data.len() {
-            if data[i] == b'\n' {
-                line += 1;
-                let next = (i + 1) as u64;
-                if next < data.len() as u64
-                    && (line - last.0 >= index::CHECKPOINT_LINES
-                        || next - last.1 >= index::CHECKPOINT_BYTES)
-                {
-                    checkpoints.push((line, next));
-                    last = (line, next);
-                }
+        for r in memchr::memchr_iter(b'\n', &data[start..]) {
+            let i = start + r;
+            line += 1;
+            let next = (i + 1) as u64;
+            if next < data.len() as u64
+                && (line - last.0 >= index::CHECKPOINT_LINES || next - last.1 >= index::CHECKPOINT_BYTES)
+            {
+                checkpoints.push((line, next));
+                last = (line, next);
             }
-            i += 1;
         }
         // Trailing-newline accounting (must mirror build_full exactly):
         // total = newlines(whole file) + (ends_with_\n ? 0 : 1).
@@ -1017,11 +1433,9 @@ impl Doc {
     }
 
     fn build_provisional_index(&mut self) {
-        let mmap_clone = self.mmap.clone();
-        let data: &[u8] = match &mmap_clone {
-            Some(m) => m.as_ref(),
-            None => &[],
-        };
+        // Paged (follow) docs map transiently for this bulk scan only.
+        let holder = self.bulk_map();
+        let data: &[u8] = holder.as_deref().map(|m| &m[..]).unwrap_or(&[]);
         if data.is_empty() {
             return;
         }
@@ -1110,6 +1524,14 @@ fn days_to_unix(y: i32, m: i32, d: i32) -> i64 {
 }
 
 /// Format counts Indonesian style with dot thousands separator.
+/// File-name fragment safe for cache file names (readability only).
+fn sanitize_name(name: &str) -> String {
+    name.chars()
+        .take(40)
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+        .collect()
+}
+
 pub fn format_count(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
@@ -1351,5 +1773,41 @@ mod tests {
         assert!(text.contains(">>> INSERT INTO"));
         assert!(text.contains("```"));
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// Follow mode switches to the paged backing: identical line access,
+    /// no long-lived mapping (the writer can truncate in place), and the
+    /// doc recovers after remap.
+    #[test]
+    fn paged_backing_matches_mapped_and_allows_truncate() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("live.log");
+        let mut data = String::new();
+        for i in 0..20_000 {
+            data.push_str(&format!("2026-10-15 INFO baris {} {}\r\n", i, "x".repeat(i % 50)));
+        }
+        data.push_str(&"L".repeat(100_000)); // giant unterminated tail line
+        std::fs::write(&p, &data).unwrap();
+        let mut d = Doc::open(p.clone()).unwrap();
+        d.apply_index(index::build_full(d.data(), d.encoding(), d.bom_len));
+        let lines: Vec<u64> = vec![1, 2, 1023, 1024, 1025, 7777, 19_999, 20_000, 20_001];
+        let mapped: Vec<_> = lines.iter().map(|&l| (d.line_byte_range(l), d.get_line_head(l, 64))).collect();
+        d.follow = true;
+        d.sync_backing();
+        assert!(d.is_paged());
+        assert!(d.data().is_empty(), "no long-lived mapping in follow mode");
+        let paged: Vec<_> = lines.iter().map(|&l| (d.line_byte_range(l), d.get_line_head(l, 64))).collect();
+        assert_eq!(mapped, paged);
+        assert_eq!(d.get_line_text(20_000).unwrap(), "2026-10-15 INFO baris 19999 ".to_string() + &"x".repeat(19_999 % 50));
+        // The writer truncates in place while the tab follows (copytruncate).
+        std::fs::OpenOptions::new().write(true).open(&p).unwrap().set_len(0).expect("truncate while following");
+        std::fs::write(&p, "baru 1\nbaru 2\n").unwrap();
+        d.reopen_after_rotate().unwrap();
+        assert!(d.is_paged());
+        assert_eq!(d.get_line_text(2).as_deref(), Some("baru 2"));
+        // Follow off => back to the mapping.
+        d.follow = false;
+        d.sync_backing();
+        assert!(!d.is_paged() && !d.data().is_empty());
     }
 }

@@ -48,7 +48,10 @@ impl AsisLogApp {
             let preset_save_open = &mut self.preset_save_open;
             let preset_save_name = &mut self.preset_save_name;
             let mut search_focused = false;
-            ui.horizontal_wrapped(|ui| {
+            // Baris hero Cari: 1 baris tunggal tanpa wrap (anti-bertumpuk).
+            // Input dominan agar fokus user ke mencari data; sekunder ringkas.
+            ui.horizontal(|ui| {
+                ui.label(lang.tr("Cari:"));
                 // Menu preset pencarian (bawaan + simpanan user).
                 crate::ui::icons::menu_drop_down(ui, lang.tr("Preset"), |ui| {
                     ui.label(lang.tr("Bawaan:"));
@@ -97,12 +100,14 @@ impl AsisLogApp {
                     }
                 });
 
-                let w = (ui.available_width() * 0.32).clamp(160.0, 360.0);
+                // Input hero: ambil sisa lebar dikurangi estimasi kontrol kanan
+                // (±430px) agar dominan namun satu baris tetap muat.
+                let w = (ui.available_width() - 430.0).clamp(180.0, 640.0);
                 let resp = ui.add_sized(
                     egui::vec2(w, 0.0),
                     egui::TextEdit::singleline(&mut tab.search_text)
                         .id(egui::Id::new("cari"))
-                        .hint_text(lang.tr("Cari teks, exception, request ID, atau regex…")),
+                        .hint_text(lang.tr("Cari teks, exception, request ID, atau regex… (Ctrl+F)")),
                 );
                 search_focused = resp.has_focus();
                 if resp.changed() {
@@ -166,13 +171,24 @@ impl AsisLogApp {
 
                 // Info hasil / progress / state machine (P1-12).
                 // Chip status: NoSearch/Searching/AutoRefreshing/Static/Truncated/Error.
+                // Warna chip sadar-tema: kuning murni tak terbaca di tema terang.
+                let dark = ctx.style().visuals.dark_mode;
                 let st = tab.search_state();
                 let (chip_col, chip_txt) = match st {
                     crate::app::tab::SearchState::NoSearch => (egui::Color32::GRAY, st.label_in(lang)),
-                    crate::app::tab::SearchState::Searching => (egui::Color32::YELLOW, st.label_in(lang)),
+                    crate::app::tab::SearchState::Searching => (
+                        if dark { egui::Color32::YELLOW } else { egui::Color32::from_rgb(150, 100, 0) },
+                        st.label_in(lang),
+                    ),
                     crate::app::tab::SearchState::AutoRefreshing => (egui::Color32::from_rgb(90, 200, 255), st.label_in(lang)),
-                    crate::app::tab::SearchState::Static => (egui::Color32::GREEN, st.label_in(lang)),
-                    crate::app::tab::SearchState::Truncated => (egui::Color32::from_rgb(255, 170, 60), st.label_in(lang)),
+                    crate::app::tab::SearchState::Static => (
+                        if dark { egui::Color32::GREEN } else { egui::Color32::from_rgb(0, 130, 60) },
+                        st.label_in(lang),
+                    ),
+                    crate::app::tab::SearchState::Truncated => (
+                        if dark { egui::Color32::from_rgb(255, 170, 60) } else { egui::Color32::from_rgb(180, 100, 0) },
+                        st.label_in(lang),
+                    ),
                     crate::app::tab::SearchState::Error => (egui::Color32::RED, st.label_in(lang)),
                 };
                 ui.colored_label(chip_col, chip_txt);
@@ -237,36 +253,7 @@ impl AsisLogApp {
                     tab.refresh_mode_map();
                 }
 
-                // Tombol konversi AST -> filter dengan peringatan eksplisit (C-B2)
-                let can_filter = !tab.search_text.trim().is_empty();
-                if ui
-                    .add_enabled(can_filter, egui::Button::new(lang.tr("Jadikan filter")))
-                    .on_hover_text(lang.tr("Konversi query pencarian ke filter permanen"))
-                    .clicked()
-                {                    if tab.regex_on {
-                        tab.doc.status = lang.tr("Pencarian regex tidak dapat dijadikan filter token.").to_string();
-                    } else {
-                        match crate::engine::query::parse_query(&tab.search_text) {
-                            Ok(ast) => match crate::engine::query::to_filter_string(&ast) {
-                                Ok(ft) => {
-                                    tab.filter_text = ft.clone();
-                                    let cs = tab.case_sensitive;
-                                    tab.doc.filter = parse_filter(&ft, cs);
-                                    tab.start_filter(ft);
-                                    tab.doc.status = lang.f1("Filter diterapkan: {}", tab.filter_text.clone());
-                                }
-                                Err(reason) => {
-                                    tab.doc.status = lang.f1("Gagal konversi ke filter: {}", lang.tr_status(&reason));
-                                }
-                            },
-                            Err(e) => {
-                                tab.doc.status = lang.f1("Query pencarian tidak valid: {}", lang.tr_status(&e));
-                            }
-                        }
-                    }
-                }
-
-                // Saat memindai: tombol batal
+                // Saat memindai: tombol batal (ringkas, tetap satu baris)
                 if tab.doc.search_in_progress
                     && ui
                         .button(lang.tr("Batalkan"))
@@ -294,13 +281,14 @@ impl AsisLogApp {
                     }
                 }
             });
-            // Baris chip boolean: tampil bila query butuh logika AND/OR/NOT.
+            // Baris chip boolean: 1 baris scroll (tidak menumpuk vertikal).
             // Hapus chip = buang token itu dari query, lalu cari ulang.
             if !tab.search_text.trim().is_empty()
                 && !tab.regex_on
                 && crate::engine::query::is_boolean_query(&tab.search_text)
             {
-                ui.horizontal_wrapped(|ui| {
+                egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
+                ui.horizontal(|ui| {
                     ui.label(lang.tr("Logika:"));
                     match crate::engine::query::top_spans(&tab.search_text) {
                         Some(spans) => {
@@ -332,23 +320,27 @@ impl AsisLogApp {
                         }
                     }
                 });
+                });
             }
-            // Baris autocomplete history: tampil saat kolom fokus / aktif + ada yang cocok.
+            // Baris autocomplete history: 1 baris scroll saat kolom fokus.
             let show_sug = (search_focused || tab.sug_active) && !tab.search_text.trim().is_empty();
             if show_sug {
                 let sug = crate::store::suggest_history(history, tab.search_text.trim(), 6);
                 if !sug.is_empty() {
                     let mut apply: Option<HistEntry> = None;
-                    let resp = ui.horizontal_wrapped(|ui| {
-                        ui.label(lang.tr("Riwayat:"));
-                        for h in sug {
-                            let short: String = h.query.chars().take(40).collect();
-                            let tag = if h.regex { " .*" } else { "" };
-                            if ui.small_button(format!("{}{}", short, tag)).clicked() {
-                                apply = Some(h.clone());
+                    let out = egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(lang.tr("Riwayat:"));
+                            for h in sug {
+                                let short: String = h.query.chars().take(40).collect();
+                                let tag = if h.regex { " .*" } else { "" };
+                                if ui.small_button(format!("{}{}", short, tag)).clicked() {
+                                    apply = Some(h.clone());
+                                }
                             }
-                        }
-                    }).response;
+                        });
+                    });
+                    let resp_hovered = ui.rect_contains_pointer(out.inner_rect);
                     if let Some(h) = apply {
                         tab.search_text = h.query.clone();
                         tab.regex_on = h.regex;
@@ -357,21 +349,22 @@ impl AsisLogApp {
                         tab.start_search(history);
                         ctx.memory_mut(|m| m.request_focus(egui::Id::new("cari")));
                     }
-                    tab.sug_active = search_focused || resp.hovered() || resp.contains_pointer();
+                    tab.sug_active = search_focused || resp_hovered;
                 } else {
                     tab.sug_active = false;
                 }
             } else {
                 tab.sug_active = false;
             }
-            // ---- Filter + mode tampil + cakupan ----
-            ui.horizontal_wrapped(|ui| {
+            // ---- Filter: 1 baris tunggal, sekunder masuk "Lainnya" ----
+                ui.separator();
+                ui.horizontal(|ui| {
                 ui.label(lang.tr("Filter"));
-                let w = (ui.available_width() - 420.0).clamp(120.0, 420.0);
+                let w = (ui.available_width() - 360.0).clamp(140.0, 460.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut tab.filter_text)
                         .id(egui::Id::new("saring"))
-                        .hint_text("ERROR -DEBUG")
+                        .hint_text("ERROR -DEBUG (Enter=Terapkan)")
                         .desired_width(w),
                 );
                 if ui.button(lang.tr("Terapkan")).clicked() {
@@ -384,13 +377,43 @@ impl AsisLogApp {
                     tab.filter_text.clear();
                     tab.start_filter(String::new());
                 }
-                if ui
-                    .button(lang.tr("Ke semua tab"))
-                    .on_hover_text(lang.tr("Terapkan filter ini ke semua tab (korelasi)"))
-                    .clicked()
+                // Jadikan filter: konversi query Cari -> Filter (pindah ke sini
+                // agar baris hero Cari tetap 1 baris fokus).
                 {
-                    filter_all = true;
+                    let can_filter = !tab.search_text.trim().is_empty();
+                    if ui.add_enabled(can_filter, egui::Button::new(lang.tr("Jadikan filter")))
+                        .on_hover_text(lang.tr("Konversi query pencarian ke filter permanen"))
+                        .clicked()
+                    {
+                        if tab.regex_on {
+                            tab.doc.status = lang.tr("Pencarian regex tidak dapat dijadikan filter token.").to_string();
+                        } else {
+                            match crate::engine::query::parse_query(&tab.search_text) {
+                                Ok(ast) => match crate::engine::query::to_filter_string(&ast) {
+                                    Ok(ft) => {
+                                        tab.filter_text = ft.clone();
+                                        let cs = tab.case_sensitive;
+                                        tab.doc.filter = parse_filter(&ft, cs);
+                                        tab.start_filter(ft);
+                                        tab.doc.status = lang.f1("Filter diterapkan: {}", tab.filter_text.clone());
+                                    }
+                                    Err(reason) => {
+                                        tab.doc.status = lang.f1("Gagal konversi ke filter: {}", lang.tr_status(&reason));
+                                    }
+                                },
+                                Err(e) => {
+                                    tab.doc.status = lang.f1("Query pencarian tidak valid: {}", lang.tr_status(&e));
+                                }
+                            }
+                        }
+                    }
                 }
+                crate::ui::icons::menu_drop_down(ui, lang.tr("Lainnya"), |ui| {
+                    if ui.button(lang.tr("Ke semua tab")).on_hover_text(lang.tr("Terapkan filter ini ke semua tab (korelasi)")).clicked()
+                    {
+                        filter_all = true;
+                        ui.close();
+                    }
                 egui::ComboBox::from_id_salt("viewmode")
                     .selected_text(format!("{}: {}", lang.tr("Tampil"), tab.view_mode.nama_in(lang)))
                     .show_ui(ui, |ui| {
@@ -439,11 +462,13 @@ impl AsisLogApp {
                     .clicked()
                 {
                     open_range = true;
+                    ui.close();
                 }
-            });
-            // Chip tegas saat filter aktif.
+                }); // tutup menu Lainnya
+            }); // tutup baris Filter satu baris
+            // Chip tegas saat filter aktif (1 baris).
             if tab.doc.filter_active {
-                ui.horizontal_wrapped(|ui| {
+                ui.horizontal(|ui| {
                     let total = if tab.doc.index.complete {
                         tab.doc.index.total_lines
                     } else {

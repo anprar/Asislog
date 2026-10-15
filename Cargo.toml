@@ -1,6 +1,6 @@
 [package]
 name = "asislog"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "AsisLog - penampil log portabel untuk file sangat besar"
 license = "MIT"
@@ -49,7 +49,9 @@ tempfile = "3"
 
 # Portable release binary: small + fast to download, still fully optimized.
 [profile.release]
-opt-level = "z"
+# Speed over size: index/search/SQL hot loops run several times faster
+# than with "z"; the binary is still small after UPX.
+opt-level = 3
 lto = true
 codegen-units = 1
 strip = true

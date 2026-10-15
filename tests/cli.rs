@@ -153,6 +153,26 @@ fn cli_grep_subcommand() {
     assert!(out_lang.status.success());
     assert_eq!(String::from_utf8_lossy(&out_lang.stdout).trim(), "1");
 
+    // 6b. ripgrep-style flags through the real binary: stdin + regex + -i.
+    {
+        use std::io::Write as _;
+        let mut child = Command::new(exe())
+            .args(["grep", "-n", "-i", "-E", "disk|stop"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"x INFO start\ny ERROR DISK full\nz info Stop\n")
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "2:y ERROR DISK full\n3:z info Stop\n");
+    }
+
     // 7. A pattern literally named "en" is searchable, not swallowed.
     let file2 = dir.path().join("words.log");
     std::fs::write(&file2, "open ticket\ngolden hour\n").unwrap();

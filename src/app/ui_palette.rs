@@ -39,6 +39,7 @@ pub const PALETTE_ACTIONS: &[PaletteAction] = &[
     PaletteAction { title: "Tema: Senja Biru", shortcut: "", category: "Tema", id: "theme_dusk" },
     PaletteAction { title: "Tema: Solarized Gelap", shortcut: "", category: "Tema", id: "theme_solar_dark" },
     PaletteAction { title: "Tema: Solarized Terang", shortcut: "", category: "Tema", id: "theme_solar_light" },
+    PaletteAction { title: "Tema: Ultra Gelap", shortcut: "", category: "Tema", id: "theme_ultra_dark" },
     PaletteAction { title: "Ganti bahasa / Switch language", shortcut: "", category: "Tampilan", id: "toggle_language" },
     PaletteAction { title: "Zoom: Perbesar (+10%)", shortcut: "Ctrl+=", category: "Tampilan", id: "zoom_in" },
     PaletteAction { title: "Zoom: Perkecil (-10%)", shortcut: "Ctrl+-", category: "Tampilan", id: "zoom_out" },
@@ -248,9 +249,9 @@ impl AsisLogApp {
             "toggle_hist" => self.hist_panel_open = !self.hist_panel_open,
             "open_top_n" => {
                 self.top_n_open = true;
-                if let Some(tab) = self.current_tab_mut() {
-                    let errors = crate::engine::top_n::top_errors(&tab.doc, 10);
-                    self.top_n_results = errors.into_iter().map(|it| (it.label, it.count)).collect();
+                if !self.tabs.is_empty() {
+                    let cur = self.current.min(self.tabs.len() - 1);
+                    self.start_top_n(cur, crate::engine::top_n::TopKind::Errors);
                 }
             }
             "open_hex_peek" => self.hex_peek_open = true,
@@ -263,6 +264,7 @@ impl AsisLogApp {
             "theme_dusk" => { self.tema = Tema::SenjaBiru; self.cfg_dirty = true; }
             "theme_solar_dark" => { self.tema = Tema::SolarGelap; self.cfg_dirty = true; }
             "theme_solar_light" => { self.tema = Tema::SolarTerang; self.cfg_dirty = true; }
+            "theme_ultra_dark" => { self.tema = Tema::UltraGelap; self.cfg_dirty = true; }
             "toggle_language" => {
                 use crate::i18n::Lang;
                 self.set_lang(if self.lang == Lang::En { Lang::Id } else { Lang::En });

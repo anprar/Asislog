@@ -30,9 +30,16 @@ pub(crate) mod update;
 
 // ---------- background messages ----------
 
+/// Indexer progress. Partial updates carry only NEW checkpoints (delta),
+/// never a clone of the whole list; the final message carries the index.
 #[derive(Clone, Debug)]
-pub(crate) struct IndexUpdate {
-    index: SparseIndex,
+pub(crate) enum IndexUpdate {
+    Partial {
+        delta: Vec<(u64, u64)>,
+        lines_so_far: u64,
+        progress: f32,
+    },
+    Done(SparseIndex),
 }
 
 #[derive(Clone, Debug)]
@@ -78,3 +85,4 @@ pub(crate) use jobs_index::*;
 pub(crate) use jobs_search::*;
 pub(crate) use state::*;
 pub(crate) use tab::*;
+pub(crate) use ui_tools_investigation::TopNJob;

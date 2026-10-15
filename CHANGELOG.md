@@ -4,6 +4,205 @@ All notable changes to AsisLog are documented here, newest first.
 Dates are YYYY-MM-DD. Performance claims always reference measured
 numbers in BENCHMARK.md.
 
+## [Unreleased] — 2026-10-15
+
+Performance + responsiveness pass (P0) and a more capable SQL panel.
+
+### Follow-up 3: Ctrl+C and block rendering
+
+Fixed
+
+- Ctrl+C did nothing in the real window: egui-winit converts Ctrl+C /
+  Ctrl+Insert / Ctrl+X into `Event::Copy` / `Event::Cut` and never reports
+  `Key::C` as pressed, while the viewport only listened for the key. Copy
+  now reacts to the events (key path kept). Whole-line copies no longer
+  end with a stray newline.
+- Multi-line blocks rendered "gappy": selected middle lines used a faint
+  background over part of the row, with item spacing between rows. Rows
+  now touch, and blocked lines paint the same strong color as partial
+  selections across the full row width — one continuous block.
+- Headless copy matrix through the real event path: click one line, drag
+  inside a line, drag across lines, Ctrl+A — each asserts the exact text
+  on the clipboard (`OutputCommand::CopyText`). Fails on the old code.
+
+### Follow-up 2: block copy, full merge timeline, log formats, code layout
+
+Fixed
+
+- Block selection could only cover ONE line: egui keeps routing a drag to
+  the row where the press began and other rows never report "hovered"
+  mid-drag. Selection is now resolved each frame against the row under
+  the pointer (editor-style): partial first/last line, full middle lines,
+  auto-scroll when dragging past the top/bottom edge, Ctrl+C copies the
+  exact multi-line block (e.g. a SQL INSERT wrapped over several lines).
+  Headless regression test.
+
+Added
+
+- Full k-way merge timeline (Analyze → Gabung): EVERY line of every open
+  tab (no 200k cap), millisecond ordering, unstamped lines (stack traces,
+  wrapped SQL) stay attached to their record. Stored as runs (~32 B each),
+  so the merged view is navigable: virtual list, position slider, wheel,
+  "go to time", click a row to jump to its tab. Streaming export (one
+  sequential pass per file). 2 × 5 M lines merge in ~1.6 s.
+- Log format library: log4j/logback, Tomcat catalina.out, Apache/Nginx
+  access, Nginx error, syslog RFC 3164/5424, logfmt (+ JSON, SQL-dump,
+  generic). Auto-detected per file; used by SQL (named columns such as
+  thread, logger, status, host), the merge timeline and timestamp jump.
+- Reference time zone (Analyze → Parser, persisted): explicit-offset
+  stamps (`Z`, `+07:00`, Apache `+0700`) convert into it; naive stamps are
+  taken as already in it — aligns logs from servers in different zones.
+- Column views: "Kolom format" toggle in the log view (aligned, colored
+  columns of the detected format; stack traces stay plain text) and
+  "Tabel kolom seluruh file" (sortable/filterable grid of the whole file
+  through the parallel SQL engine; click a row to jump).
+
+Changed
+
+- Code layout: `app/jobs_search.rs` (2.4k lines) split into
+  `jobs_search/{mod,literal,fancy,boolean,tests}.rs`; `app/tab.rs`
+  (2.6k lines) into `tab/{mod,jobs,follow,selection,quickfind,tests}.rs`.
+- Translations are data, not code: the 1,000-line `match` in `i18n.rs`
+  moved to `src/locale/en.tsv` (embedded; `source<TAB>english`), loaded
+  into a map. External locale files may now be TSV as well as JSON.
+
+### Follow-up (same day): stability, platform, UX, CLI
+
+Fixed
+
+- Text selection "moved with the scroll" (the block stayed on the same
+  screen rows while the log scrolled): egui's built-in label selection
+  (keyed by screen position) is now off in the log view; AsisLog's own
+  selection is by line number. Headless regression test included.
+- UTF-16 reader carried one byte too many on every chunk without a
+  newline, mis-pairing all following units (filters on large UTF-16
+  files broke after the first 64 KiB line).
+- Histogram panel overlapped the log (laid out after the central panel)
+  and bar clicks jumped proportionally; now exact first line of the
+  bucket + time label in the tooltip.
+- Word wrap: paging used the first row's height; now pages by the rows
+  that were fully visible (no skipped lines) and the base pitch is the
+  smallest row.
+
+Changed
+
+- Follow mode reads through a paged positional-read backing (64 KiB page
+  cache) instead of a long-lived mmap: on Windows the writer can truncate /
+  copytruncate the log while AsisLog follows it; on Linux/macOS a shrink can
+  no longer SIGBUS. Bulk operations map transiently. Toggling follow off
+  returns to the mapping.
+- One hit per matching LINE everywhere (GUI workers, fancy regex, wide
+  paths, CLI); totals count lines (klogg/grep semantics). Inline highlight
+  still shows every occurrence.
+- Goto timestamp and time-range filter run in the background: byte
+  bisection on monotonic logs (milliseconds on any size), parallel scan
+  otherwise; the 2 M-line time-range cap is gone (roaring range).
+- Top-N is EXACT over the whole file (parallel, background, cancellable)
+  instead of a ~50k-line sample on the UI thread. Timeline merge and
+  multi-file search run in the background too.
+- Split mode ("Bagi") lower pane is a real filtered log view: gutter,
+  level/syntax colors, inline matches, two-way sync with the main view.
+- CI: new `ci.yml` on every push/PR — clippy `-D warnings` (codebase is
+  clippy-clean), tests on Windows/Linux/macOS, release build + CLI smoke
+  test, RustSec audit (informational). Release workflow adds a macOS
+  (Apple Silicon) build and hard clippy gate.
+
+Added
+
+- `asislog grep` is ripgrep-style: `-E` regex (literal stays default),
+  `-i`, `-w`, `-v`, `-n`, `-c`, `-l`, `-H/--no-filename`, `-A/-B/-C`
+  context, `-m`, `-r` directories, multiple files, stdin (`-` or a pipe),
+  bundled flags (`-niE`), `-e`/`--`. Parallel per file.
+- `... | asislog -` opens piped text in the GUI.
+
+Changed
+
+- Search streams for real: workers pull chunks in file order and an
+  ordered emitter sends hits as soon as the top of the file is done; the
+  serial full-file newline pre-count before the first hit is gone (each
+  chunk counts its own lines). Stored hits share one global cap.
+- GUI indexer is parallel (mmap + rayon, `index::build_streaming`) and
+  sends only NEW checkpoints per update instead of cloning the whole list
+  every 50 ms. Sidecar hits / small files no longer re-index at all.
+  Indexing 522 MB / 5 M lines (warm cache): 52 ms.
+- memchr everywhere on the line hot paths (line lookup, line end, snap,
+  follow `index_tail`); UTF-16 follow appends index the tail only (was a
+  full rebuild per append on the UI thread). Display lines scan at most
+  16 KiB + memoized length for giant lines (was a full-line scan per frame).
+- A growing file no longer restarts the indexer from byte 0 on every
+  append; the tail is indexed when the background result lands.
+- Release profile `opt-level = 3` (was "z").
+- Index sidecars live in the per-user cache dir (`%LOCALAPPDATA%\AsisLog\idx`
+  / `~/.cache/asislog/idx`), written atomically, keyed per newline width
+  (UTF-16 vs narrow). Legacy `*.asisidx` next to logs are still read.
+- Config is written atomically; an unreadable config is kept as
+  `config.json.corrupt` instead of being silently overwritten.
+
+Added
+
+- Inline match highlight of the active search (and the QuickFind text)
+  in the log view; matchers compile once per query.
+- QuickFind searches raw bytes (SIMD, Unicode case-insensitive) over the
+  whole file — no 500k-line cap, no per-line decode.
+- Shrink guard: a file truncated under the mapping is remapped within
+  100 ms (all tabs), before the view touches pages past the new EOF.
+- SQL panel: whole-file parallel scan in the background with progress
+  bar, MB/s and cancel (was 2 M lines on the UI thread); `COUNT(DISTINCT)`,
+  `SUM/AVG/MIN/MAX`, `AS` aliases, `HAVING`, multi-key typed `ORDER BY`,
+  `LIKE`, `IN`, `REGEXP`, `IS [NOT] EMPTY`, `BETWEEN`, `-- comments`,
+  time buckets `date/hour/minute`, `len`; syntax-colored editor,
+  Ctrl+Enter, example queries, field chips, cheat sheet; result table
+  with click-to-sort, filter, paging, level colors, numeric alignment,
+  click line to jump, copy cell/row/table (TSV); painted bar chart.
+
+Fixed
+
+- Non-modal panels (QuickFind, histogram, Top-N, Hex Peek) no longer
+  block wheel/arrow scrolling and F3.
+- Case-insensitive literal highlight rules no longer compile a regex per
+  row per frame.
+- Regex search ignored a raised max-hits setting (hard 200k cap).
+- SQL lexer garbled non-ASCII literals (`'café'`); SQL-dump column parse
+  could panic on multi-byte text in the first 19 bytes.
+- Multi-member gzip (`bgzip`, concatenated `.gz`) was silently truncated.
+- Changing encoding left the index provisional (no re-index).
+
+## [0.5.0] — 2026-09-30
+
+Notepad++-style syntax coloring: content-language detection with a
+manual override, like the encoding combo (Auto / Off / fixed pick).
+
+Added
+
+- Syntax coloring (Sintaks combo in the toolbar, next to Encoding).
+  Auto mode detects the content language from a decoded head sample
+  (bounded at 256 KiB, cached per file size + encoding — no rescan per
+  frame); Off renders plain text; a fixed language can be forced from:
+  JSON, XML, HTML, SQL, CSV, INI, YAML, Java.
+- Per-line tokenizer (`engine/langdet.rs`, UI-free): keywords, strings,
+  numbers, comments, markup tags/attributes, JSON/YAML/INI keys, and
+  structural punctuation. Only VISIBLE lines are tokenized, so the
+  per-frame cost tracks the viewport, never the file size.
+- Theme-aware token palette (9 themes): separate dark/light hues tuned
+  against the existing level colors; timestamp prefix keeps its color;
+  user highlight rules still win over syntax spans; stack-trace lines
+  stay dim regardless of language.
+- Syntax mode persists per tab in the session (`"syntax"` key in
+  session.json); legacy sessions without the key default to Auto.
+- New i18n strings (ID/EN) for the combo label and options.
+
+Notes
+
+- Detection is whole-file-signature based (like Notepad++ language
+  selection): a mixed log (timestamp prefix + SQL payload) colors as
+  SQL; a plain timestamped log resolves to Plain (no tokens).
+- Tokenization is line-oriented: multi-line constructs (block comments,
+  heredocs) are not tracked across lines. Display cap (16 KB/line)
+  applies before tokenizing, same as before.
+- 7 new unit tests: detection signatures, tokenizer spans (disjoint,
+  ordered, char-boundary safe incl. CJK/accented text), LangSel key
+  roundtrip, key-length helpers. Suite: 259 tests green.
+
 ## [0.4.0] — 2026-09-16
 
 Performance indexing, honest binary handling, exact search totals, and

@@ -35,9 +35,9 @@ Pengguna tidak perlu menginstal Rust untuk **menjalankan** biner.
 
 Riwayat fitur tiap versi: lihat `CHANGELOG.md` (versi biner: `asislog --version`).
 
-Biner rilis tanpa jendela console, sudah dioptimasi ukuran (`opt-level=z`,
-LTO, strip ≈ 7 MB), berikon + metadata versi (via `build.rs` +
-`assets/asislog.ico`), lalu dikompresi UPX `--lzma` (≈ 2,55 MB; budget
+Biner rilis tanpa jendela console, dioptimasi kecepatan (`opt-level=3`,
+LTO, strip ≈ 12 MB), berikon + metadata versi (via `build.rs` +
+`assets/asislog.ico`), lalu dikompresi UPX `--lzma` (≈ 4 MB; budget
 CI 6 MB) dan di-ZIP.
 CI (`release.yml`, picu tag `v*`) mengerjakan semuanya otomatis: tes →
 build Windows+Linux → smoke test `--version` → UPX → ZIP → SHA-256 →
@@ -93,7 +93,10 @@ Verifikasi keaslian unduhan & Mitigasi Antivirus (Windows Defender SmartScreen /
 CLI & Subcommand:
 ```text
 asislog [FILE]...                  buka file log langsung sebagai tab
-asislog grep [-n] [-c] <POLA> <F>  cari pola dalam file log secara instan (exit code 0 jika cocok, 1 jika nihil)
+asislog grep [OPSI] <POLA> [F]...  cari baris ala ripgrep: -E regex, -i, -w, -v, -n, -c, -l,
+                                   -A/-B/-C konteks, -m N, -r folder, banyak file, stdin
+                                   (exit 0 cocok, 1 nihil, 2 galat; lihat `asislog grep --help`)
+... | asislog -                    buka teks dari pipe di GUI (mis. kubectl logs pod | asislog -)
 asislog count <FILE>               hitung total baris dan ukuran file instan menggunakan sparse indexer
 asislog --version                  tampilkan versi lalu keluar
 asislog --help                     tampilkan bantuan ringkas
@@ -214,6 +217,16 @@ asislog --help                     tampilkan bantuan ringkas
   detector chardetng (port Mozilla, pure Rust) atas sampel 64 KiB;
   tebakan single-byte dipetakan ke tampilan Windows-1252.
   Override manual: UTF-8 / Windows-1252 / UTF-16 LE/BE.
+- **Sintaks (pewarnaan bahasa, ala Notepad++)**: kotak di sebelah Encoding.
+  **Auto** mendeteksi isi file (JSON, XML, HTML, SQL, CSV, INI, YAML, Java)
+  dari sampel head 256 KiB (cache per ukuran+encoding; tanpa pindai ulang);
+  labelnya menunjukkan hasil deteksi (mis. `Auto: SQL`). **Mati** = teks
+  polos; atau pilih bahasa secara manual untuk memaksa pewarnaan.
+  Kata kunci / string / angka / komentar / tag & atribut / kunci JSON-YAML-INI
+  diberi warna mengikuti tema (9 tema, palet gelap & terang terpisah).
+  Hanya baris terlihat yang di-tokenize (biaya mengikuti viewport, bukan
+  ukuran file); nomor baris, sorotan pencarian, dan aturan sorotan kustom
+  tetap berperilaku sama. Mode ikut tersimpan di sesi per tab.
 - **Sesi**: tab + posisi + pencarian + filter + follow + encoding
   tersimpan otomatis (debounce 10 dtk) ke `session.json` di direktori
   config, ditulis lagi saat keluar, dan dipulihkan saat start

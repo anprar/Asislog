@@ -30,138 +30,46 @@ pub(crate) fn spawn_indexer(
     path: PathBuf,
     encoding: Encoding,
     bom_len: usize,
-    total_size: u64,
+    _total_size: u64,
     tx: mpsc::Sender<IndexUpdate>,
     cancel: Arc<AtomicBool>,
 ) {
     std::thread::spawn(move || {
-        use std::io::Read;
-        let file = match std::fs::File::open(&path) {
-            Ok(f) => f,
-            Err(_) => return,
-        };
-        let mut reader = std::io::BufReader::with_capacity(1024 * 1024, file);
-        let mut checkpoints: Vec<(u64, u64)> = vec![(1, bom_len as u64)];
-        let mut line: u64 = 1;
-        let mut byte: u64 = bom_len as u64;
-        let mut last_cp_line = 1u64;
-        let mut last_cp_byte = bom_len as u64;
-        let mut buf = vec![0u8; 1024 * 1024];
-        let mut last_send = Instant::now();
-        let wide = encoding.is_wide();
-        let le = encoding == Encoding::Utf16Le;
-        // Skip BOM
-        let mut skipped = 0usize;
-        // For wide, align reads to even boundaries (approx: assume bom 2).
-        loop {
-            if cancel.load(Ordering::Relaxed) {
+        // mmap + parallel ordered build (index::build_streaming). Partial
+        // updates send only new checkpoints; a closed channel (tab closed or
+        // index already complete) stops the job instead of burning CPU.
+        let m = match crate::engine::mmap::open_mmap(&path) {
+            Ok(m) => m,
+            Err(_) => {
+                let _ = tx.send(IndexUpdate::Done(SparseIndex {
+                    checkpoints: Vec::new(),
+                    total_lines: 0,
+                    total_bytes: 0,
+                    complete: true,
+                    progress: 1.0,
+                }));
                 return;
             }
-            let n = match reader.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(_) => break,
-            };
-            let mut start = 0usize;
-            if skipped < bom_len {
-                let skip = (bom_len - skipped).min(n);
-                start = skip;
-                skipped += skip;
-                byte += skip as u64;
+        };
+        let closed = AtomicBool::new(false);
+        let stop = || cancel.load(Ordering::Relaxed) || closed.load(Ordering::Relaxed);
+        let mut on_progress = |delta: &[(u64, u64)], lines: u64, progress: f32| {
+            if tx
+                .send(IndexUpdate::Partial {
+                    delta: delta.to_vec(),
+                    lines_so_far: lines,
+                    progress,
+                })
+                .is_err()
+            {
+                closed.store(true, Ordering::Relaxed);
             }
-            if wide {
-                let mut i = start;
-                if (byte % 2) == 1 && i < n {
-                    i += 1;
-                    byte += 1;
-                }
-                while i + 1 < n {
-                    let is_nl = if le {
-                        buf[i] == 0x0A && buf[i + 1] == 0x00
-                    } else {
-                        buf[i] == 0x00 && buf[i + 1] == 0x0A
-                    };
-                    byte += 2;
-                    if is_nl {
-                        line += 1;
-                        if line - last_cp_line >= index::CHECKPOINT_LINES
-                            || byte - last_cp_byte >= index::CHECKPOINT_BYTES
-                        {
-                            checkpoints.push((line, byte));
-                            last_cp_line = line;
-                            last_cp_byte = byte;
-                        }
-                    }
-                    i += 2;
-                }
-                // odd tail byte ignored (carried roughly; wide huge files are rare)
-            } else {
-                // SIMD newline scan over the buffer (same checkpoint rule
-                // as before; the old per-byte loop topped out ~580 MB/s).
-                let base = byte; // absolute offset of buf[start]
-                for rel in memchr::memchr_iter(b'\n', &buf[start..n]) {
-                    byte = base + rel as u64 + 1;
-                    line += 1;
-                    if byte < total_size
-                        && (line - last_cp_line >= index::CHECKPOINT_LINES
-                            || byte - last_cp_byte >= index::CHECKPOINT_BYTES)
-                    {
-                        checkpoints.push((line, byte));
-                        last_cp_line = line;
-                        last_cp_byte = byte;
-                    }
-                }
-                byte = base + (n - start) as u64;
-            }
-            if last_send.elapsed() > Duration::from_millis(50) {
-                last_send = Instant::now();
-                let progress = if total_size > 0 {
-                    (byte as f32 / total_size as f32).clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
-                let total_lines = line;
-                let _ = tx.send(IndexUpdate {
-                    index: SparseIndex {
-                        checkpoints: checkpoints.clone(),
-                        total_lines,
-                        total_bytes: total_size,
-                        complete: false,
-                        progress,
-                    },
-                });
+        };
+        if let Some(idx) = index::build_streaming(&m, encoding, bom_len, &stop, &mut on_progress) {
+            if !cancel.load(Ordering::Relaxed) {
+                let _ = tx.send(IndexUpdate::Done(idx));
             }
         }
-        if cancel.load(Ordering::Relaxed) {
-            return;
-        }
-        // Trim phantom trailing line (narrow): count newlines vs lines.
-        // Rebuild precisely is O(n) again; instead adjust: if file ends with \n,
-        // last increment created empty line past EOF -> subtract.
-        let mut total_lines = line;
-        // Check last byte cheaply:
-        if let Ok(md) = std::fs::metadata(&path) {
-            if md.len() > 0 && !wide {
-                use std::io::{Seek, SeekFrom};
-                if let Ok(mut f) = std::fs::File::open(&path) {
-                    if f.seek(SeekFrom::End(-1)).is_ok() {
-                        let mut last = [0u8; 1];
-                        if f.read_exact(&mut last).is_ok() && last[0] == b'\n' {
-                            total_lines = total_lines.saturating_sub(1).max(1);
-                        }
-                    }
-                }
-            }
-        }
-        let _ = tx.send(IndexUpdate {
-            index: SparseIndex {
-                checkpoints,
-                total_lines,
-                total_bytes: total_size,
-                complete: true,
-                progress: 1.0,
-            },
-        });
     });
 }
 
