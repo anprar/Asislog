@@ -8,6 +8,22 @@ numbers in BENCHMARK.md.
 
 Performance + responsiveness pass (P0) and a more capable SQL panel.
 
+### Follow-up 6: dependency security
+
+Security
+
+- RustSec audit: 14 vulnerabilities -> 0. `cargo update` (semver-compatible)
+  picked up the fixed rustls / rustls-webpki / webpki-roots / url / rustix.
+  `zip` 2.6 -> 9 (RUSTSEC-2026-0367/0368/0369/0429/0545/0548); entry
+  names are now decoded fallibly. `sevenz-rust` (unmaintained, RUSTSEC-
+  2026-0245 with no fix) replaced by the maintained fork `sevenz-rust2`
+  (decoder only in release builds; AES and the encoder are off).
+- Remaining audit output is 5 "unmaintained" notices, all transitive
+  through egui 0.32 (ttf-parser via ab_glyph; zbus/zvariant via the Linux
+  accessibility bridge; paste). Clearing them needs the egui/eframe
+  0.32 -> 0.38 migration.
+- Linux/macOS clippy fixed (`cli` flag is only read on Windows).
+
 ### Follow-up 5: UI/UX pass — scrollbar, leaner chrome, density strip
 
 Fixed

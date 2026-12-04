@@ -186,7 +186,7 @@ fn bench_archives_open() {
     let sevenz = dir.join("synth.7z");
     {
         let t = Instant::now();
-        sevenz_rust::compress_to_path(&base, &sevenz).unwrap();
+        sevenz_rust2::compress_to_path(&base, &sevenz).unwrap();
         eprintln!("[bench-arch] fixture 7z compress: {:.1}s", t.elapsed().as_secs_f64());
     }
 

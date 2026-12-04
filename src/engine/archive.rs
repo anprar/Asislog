@@ -237,7 +237,12 @@ pub fn open_maybe_archive(path: &Path) -> Result<OpenedFile, String> {
             for i in 0..arc.len() {
                 let e = arc.by_index(i).map_err(|e| format!("Gagal membaca zip: {}", e))?;
                 if !e.is_dir() {
-                    cands.push((e.name().to_string(), e.size()));
+                    // zip 9: names are decoded fallibly (bad UTF-8 / CP437).
+                    let name = e
+                        .name()
+                        .map_err(|err| format!("Gagal membaca zip: {}", err))?
+                        .to_string();
+                    cands.push((name, e.size()));
                 }
             }
             if cands.is_empty() {
@@ -496,12 +501,12 @@ fn redirect_tar_if_needed(out: &Path, note: &str) -> Result<OpenedFile, String> 
     Ok(opened)
 }
 
-/// 7z archives: extract everything to a scratch dir (sevenz-rust has no
+/// 7z archives: extract everything to a scratch dir (sevenz-rust2 has no
 /// entry-level streaming), rank text files like tar/zip, move the winner
 /// to a flat temp dir and wipe the scratch dir.
 fn open_sevenz(path: &Path, stem: &str) -> Result<OpenedFile, String> {
     let dest = temp_dir_for(&format!("{}-7z", stem))?;
-    sevenz_rust::decompress_file(path, &dest).map_err(|e| {
+    sevenz_rust2::decompress_file(path, &dest).map_err(|e| {
         let _ = std::fs::remove_dir_all(&dest);
         let msg = format!("{e}");
         if msg.to_ascii_lowercase().contains("password") {
@@ -755,7 +760,7 @@ mod tests {
         let src = dir.join("app.log");
         std::fs::write(&src, "hello 7z\n").unwrap();
         let zp = dir.join("a.7z");
-        sevenz_rust::compress_to_path(&src, &zp).unwrap();
+        sevenz_rust2::compress_to_path(&src, &zp).unwrap();
         let opened = open_maybe_archive(&zp).unwrap();
         assert_eq!(
             std::fs::read_to_string(&opened.path).unwrap(),
