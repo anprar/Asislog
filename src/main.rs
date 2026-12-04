@@ -177,6 +177,8 @@ fn main() -> eframe::Result<()> {
     let cli_lang = asislog::i18n::Lang::from_key(&lang);
     let is_id = cli_lang != asislog::i18n::Lang::En;
     let is_subcommand = !args.is_empty() && (args[0] == "grep" || args[0] == "count");
+    // Only used to attach the parent console on Windows.
+    #[cfg_attr(not(windows), allow(unused_variables))]
     let cli = is_subcommand
         || args
             .iter()
