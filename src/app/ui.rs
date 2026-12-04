@@ -82,8 +82,9 @@ impl eframe::App for AsisLogApp {
         }
         let cur_idx = self.current.min(self.tabs.len() - 1);
         if !self.zen_mode {
-            self.render_tools(ctx, cur_idx);
+            // Search first (the hero row), then context + filter.
             self.render_search(ctx, cur_idx);
+            self.render_tools(ctx, cur_idx);
         } else if self.zen_search_open {
             self.render_zen_search(ctx, cur_idx);
         }
@@ -97,7 +98,7 @@ impl eframe::App for AsisLogApp {
         self.render_dialogs_main(ctx, cur_idx);
         self.render_highlight(ctx);
         self.render_misc(ctx, cur_idx);
-        if self.top_n_open {
+        if self.top_n.open {
             self.render_top_n_panel(ctx, cur_idx);
         }
         if self.hex_peek_open {

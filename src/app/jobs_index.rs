@@ -190,6 +190,73 @@ pub(crate) fn spawn_filter(
 /// Jumlah bucket peta kepadatan ERROR/WARN (512 byte per file).
 pub const MARKER_BUCKETS: usize = 512;
 
+/// ERROR / WARN occurrence counts per byte bucket of the file (strip map).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MarkerMap {
+    pub err: Vec<u32>,
+    pub warn: Vec<u32>,
+}
+
+impl MarkerMap {
+    pub fn new() -> Self {
+        Self { err: vec![0; MARKER_BUCKETS], warn: vec![0; MARKER_BUCKETS] }
+    }
+
+    fn bucket(off: u64, total: u64) -> usize {
+        (((off as u128 * MARKER_BUCKETS as u128) / total.max(1) as u128) as usize)
+            .min(MARKER_BUCKETS - 1)
+    }
+
+    pub fn add_err(&mut self, off: u64, total: u64) {
+        let b = Self::bucket(off, total);
+        self.err[b] = self.err[b].saturating_add(1);
+    }
+
+    pub fn add_warn(&mut self, off: u64, total: u64) {
+        let b = Self::bucket(off, total);
+        self.warn[b] = self.warn[b].saturating_add(1);
+    }
+
+    /// Buckets containing at least one ERROR / WARN.
+    pub fn err_buckets(&self) -> usize {
+        self.err.iter().filter(|c| **c > 0).count()
+    }
+
+    pub fn warn_buckets(&self) -> usize {
+        self.warn.iter().filter(|c| **c > 0).count()
+    }
+}
+
+/// Paint intensity 0..=1 per bucket that makes HOTSPOTS stand out:
+/// 0 = none, buckets at or below the typical (median non-zero) count get a
+/// faint 0.22, the busiest bucket gets 1.0 (log scale in between). A file
+/// with errors spread evenly therefore shows a faint, uniform tint instead
+/// of a solid red bar.
+pub fn hot_levels(counts: &[u32]) -> Vec<f32> {
+    const FAINT: f32 = 0.22;
+    let mut nz: Vec<u32> = counts.iter().copied().filter(|c| *c > 0).collect();
+    if nz.is_empty() {
+        return vec![0.0; counts.len()];
+    }
+    nz.sort_unstable();
+    let base = nz[nz.len() / 2] as f32;
+    let max = *nz.last().unwrap_or(&1) as f32;
+    let (lb, lm) = ((1.0 + base).ln(), (1.0 + max).ln());
+    counts
+        .iter()
+        .map(|&c| {
+            if c == 0 {
+                0.0
+            } else if lm - lb < 0.05 {
+                FAINT
+            } else {
+                let t = (((1.0 + c as f32).ln() - lb) / (lm - lb)).clamp(0.0, 1.0);
+                FAINT + (1.0 - FAINT) * t
+            }
+        })
+        .collect()
+}
+
 /// Histogram kepadatan ERROR per menit untuk shading strip
 /// (klik strip tetap lompat posisi byte).
 #[derive(Clone, Debug, Default)]
@@ -232,8 +299,8 @@ pub fn build_time_hist(samples: &[(i64, u64)], max_bins: usize) -> Option<TimeHi
     Some(TimeHist { start_min: min, step_min: step, counts, first_line: first, partial: false })
 }
 
-/// Pindai latar: tandai bucket byte yang mengandung ERROR/FATAL/Exception
-/// (bit 0) atau WARN (bit 1). Satu pass memchr, ~detik untuk 2 GB.
+/// Pindai latar: hitung kemunculan ERROR/FATAL/Exception dan WARN per
+/// bucket byte (kepadatan, bukan sekadar ada/tidak). Satu pass memchr, ~detik untuk 2 GB.
 /// Kasar per Â±4 MB pada file 2 GB â€” cukup sebagai "peta masalah" strip.
 /// Menghormati flag cancel (tab ditutup/rotasi) â€” worker besar terakhir
 /// kini bisa dihentikan seperti indexer/filter/search.
@@ -245,7 +312,7 @@ pub(crate) fn spawn_marker_scan(
 ) {
     std::thread::spawn(move || {
         use std::io::{BufRead, Read};
-        let mut bits = vec![0u8; MARKER_BUCKETS];
+        let mut bits = MarkerMap::new();
         if total == 0 {
             let _ = tx.send((bits, total, None));
             return;
@@ -279,16 +346,16 @@ pub(crate) fn spawn_marker_scan(
                 Ok(n) => n,
             };
             let chunk = &buf[..n];
-            let has_err = err_fs.iter().any(|f| f.find(chunk).is_some());
-            let has_warn = warn_f.find(chunk).is_some();
-            if has_err || has_warn {
-                let mask = u8::from(has_err) | (u8::from(has_warn) << 1);
-                let b0 = ((offset * MARKER_BUCKETS as u64) / total.max(1)) as usize;
-                let b1 =
-                    (((offset + n as u64) * MARKER_BUCKETS as u64) / total.max(1)) as usize;
-                for slot in &mut bits[b0..=b1.min(MARKER_BUCKETS - 1)] {
-                    *slot |= mask;
+            // COUNT every occurrence at its own byte position (was: one
+            // "has error" bit per bucket — on a 12 GB file every 24 MB
+            // bucket has at least one ERROR, so the strip was solid red).
+            for f in &err_fs {
+                for pos in f.find_iter(chunk) {
+                    bits.add_err(offset + pos as u64, total);
                 }
+            }
+            for pos in warn_f.find_iter(chunk) {
+                bits.add_warn(offset + pos as u64, total);
             }
             offset += n as u64;
         }
@@ -1143,5 +1210,41 @@ mod tests {
         };
         assert_eq!(run_export_search(&job).unwrap(), 20_000);
         assert_eq!(std::fs::read_to_string(&out).unwrap().lines().count(), 20_000);
+    }
+}
+
+#[cfg(test)]
+mod marker_tests {
+    use super::*;
+
+    #[test]
+    fn uniform_errors_are_faint_not_solid() {
+        let lv = hot_levels(&[5; 64]);
+        assert!(lv.iter().all(|l| (*l - 0.22).abs() < 1e-6), "{lv:?}");
+    }
+
+    #[test]
+    fn hotspot_stands_out() {
+        let mut c = vec![3u32; 64];
+        c[10] = 400;
+        c[20] = 0;
+        let lv = hot_levels(&c);
+        assert_eq!(lv[10], 1.0);
+        assert_eq!(lv[20], 0.0);
+        assert!(lv[0] < 0.3);
+    }
+
+    #[test]
+    fn marker_map_counts_by_byte_position() {
+        let mut m = MarkerMap::new();
+        let total = 512 * 100;
+        m.add_err(0, total);
+        m.add_err(50, total);
+        m.add_err(total - 1, total);
+        m.add_warn(250, total);
+        assert_eq!(m.err[0], 2);
+        assert_eq!(m.err[MARKER_BUCKETS - 1], 1);
+        assert_eq!(m.warn[2], 1);
+        assert_eq!(m.err_buckets(), 2);
     }
 }

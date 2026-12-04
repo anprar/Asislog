@@ -37,8 +37,8 @@ impl AsisLogApp {
             lang.tr("Perlakukan query sebagai regex"),
             self.scut_label("toggle_regex")
         );
-        let mut open_range = false;
-        let mut filter_all = false;
+        let open_range = std::mem::take(&mut self.filter_open_range);
+        let filter_all = std::mem::take(&mut self.filter_apply_all);
         egui::TopBottomPanel::top("search").show(ctx, |ui| {
             // Pinjam terpisah agar closure menu tak konflik.
             let tab = &mut self.tabs[cur_idx];
@@ -148,9 +148,9 @@ impl AsisLogApp {
                 ui.separator();
 
                 // Navigasi hasil ringkas
-                if ui
-                    .button("‹")
-                    .on_hover_text(lang.tr("Hasil sebelumnya (Shift+F3)"))
+                // Painted chevrons (24x22 hit area, same as the other icon
+                // buttons) instead of tiny "‹ ›" text glyphs.
+                if icon_button(ui, Icon::ChevronLeft, lang.tr("Hasil sebelumnya (Shift+F3)"))
                     .clicked()
                     && !tab.doc.hits.is_empty()
                 {
@@ -158,9 +158,7 @@ impl AsisLogApp {
                     let c = tab.current_hit.unwrap_or(0);
                     tab.jump_to_hit(c.saturating_sub(1).min(n - 1));
                 }
-                if ui
-                    .button("›")
-                    .on_hover_text(lang.tr("Hasil berikutnya (F3)"))
+                if icon_button(ui, Icon::ChevronRight, lang.tr("Hasil berikutnya (F3)"))
                     .clicked()
                     && !tab.doc.hits.is_empty()
                 {
@@ -203,6 +201,19 @@ impl AsisLogApp {
                 if tab.doc.search_in_progress {
                     if tab.search_total > 0 {
                         ui.label(lang.f3("Mencari… {} / {} · {} hasil", format_size(tab.search_scanned), format_size(tab.search_total), format_count(shown)));
+                        // Throughput + ETA once there is a meaningful sample.
+                        if let Some(t0) = tab.search_started {
+                            let secs = t0.elapsed().as_secs_f64();
+                            if secs > 0.3 && tab.search_scanned > 0 {
+                                let rate = tab.search_scanned as f64 / secs;
+                                let left = tab.search_total.saturating_sub(tab.search_scanned) as f64 / rate.max(1.0);
+                                ui.weak(lang.f2(
+                                    "{}/dtk · sisa ±{}",
+                                    format_size(rate as u64),
+                                    fmt_eta(left),
+                                ));
+                            }
+                        }
                     } else {
                         ui.label(lang.f1("Mencari… {} hasil", format_count(shown)));
                     }
@@ -232,10 +243,11 @@ impl AsisLogApp {
 
                 ui.separator();
 
-                // Sakelar model Sorot vs Saring (C-B2)
+                // Sakelar tampilan hasil (C-B2). Dulu "Sorot/Saring" — bentrok
+                // dengan baris Filter (Saring = Filter); kini menyebut isinya.
                 let is_saring = tab.view_mode == ViewMode::Hits;
                 if ui
-                    .selectable_label(!is_saring, lang.tr("Sorot"))
+                    .selectable_label(!is_saring, lang.tr("Semua baris"))
                     .on_hover_text(lang.tr("Tampilkan semua baris, sorot kecocokan (F3 untuk lompat)"))
                     .clicked()
                     && is_saring
@@ -244,7 +256,7 @@ impl AsisLogApp {
                     tab.refresh_mode_map();
                 }
                 if ui
-                    .selectable_label(is_saring, lang.tr("Saring"))
+                    .selectable_label(is_saring, lang.tr("Hanya cocok"))
                     .on_hover_text(lang.tr("Tampilkan HANYA baris yang cocok dengan pencarian"))
                     .clicked()
                     && !is_saring
@@ -356,134 +368,6 @@ impl AsisLogApp {
             } else {
                 tab.sug_active = false;
             }
-            // ---- Filter: 1 baris tunggal, sekunder masuk "Lainnya" ----
-                ui.separator();
-                ui.horizontal(|ui| {
-                ui.label(lang.tr("Filter"));
-                let w = (ui.available_width() - 360.0).clamp(140.0, 460.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut tab.filter_text)
-                        .id(egui::Id::new("saring"))
-                        .hint_text("ERROR -DEBUG (Enter=Terapkan)")
-                        .desired_width(w),
-                );
-                if ui.button(lang.tr("Terapkan")).clicked() {
-                    let q = tab.filter_text.clone();
-                    let cs = tab.case_sensitive;
-                    tab.doc.filter = parse_filter(&q, cs);
-                    tab.start_filter(q);
-                }
-                if ui.button(lang.tr("Bersihkan")).clicked() {
-                    tab.filter_text.clear();
-                    tab.start_filter(String::new());
-                }
-                // Jadikan filter: konversi query Cari -> Filter (pindah ke sini
-                // agar baris hero Cari tetap 1 baris fokus).
-                {
-                    let can_filter = !tab.search_text.trim().is_empty();
-                    if ui.add_enabled(can_filter, egui::Button::new(lang.tr("Jadikan filter")))
-                        .on_hover_text(lang.tr("Konversi query pencarian ke filter permanen"))
-                        .clicked()
-                    {
-                        if tab.regex_on {
-                            tab.doc.status = lang.tr("Pencarian regex tidak dapat dijadikan filter token.").to_string();
-                        } else {
-                            match crate::engine::query::parse_query(&tab.search_text) {
-                                Ok(ast) => match crate::engine::query::to_filter_string(&ast) {
-                                    Ok(ft) => {
-                                        tab.filter_text = ft.clone();
-                                        let cs = tab.case_sensitive;
-                                        tab.doc.filter = parse_filter(&ft, cs);
-                                        tab.start_filter(ft);
-                                        tab.doc.status = lang.f1("Filter diterapkan: {}", tab.filter_text.clone());
-                                    }
-                                    Err(reason) => {
-                                        tab.doc.status = lang.f1("Gagal konversi ke filter: {}", lang.tr_status(&reason));
-                                    }
-                                },
-                                Err(e) => {
-                                    tab.doc.status = lang.f1("Query pencarian tidak valid: {}", lang.tr_status(&e));
-                                }
-                            }
-                        }
-                    }
-                }
-                crate::ui::icons::menu_drop_down(ui, lang.tr("Lainnya"), |ui| {
-                    if ui.button(lang.tr("Ke semua tab")).on_hover_text(lang.tr("Terapkan filter ini ke semua tab (korelasi)")).clicked()
-                    {
-                        filter_all = true;
-                        ui.close();
-                    }
-                egui::ComboBox::from_id_salt("viewmode")
-                    .selected_text(format!("{}: {}", lang.tr("Tampil"), tab.view_mode.nama_in(lang)))
-                    .show_ui(ui, |ui| {
-                        for m in ViewMode::semua() {
-                            if ui
-                                .selectable_label(tab.view_mode == *m, m.nama_in(lang))
-                                .on_hover_text(match m {
-                                    ViewMode::All => lang.tr("Semua baris (atau hasil filter)"),
-                                    ViewMode::Hits => lang.tr("Hanya baris hasil pencarian"),
-                                    ViewMode::Marks => lang.tr("Hanya baris penanda"),
-                                })
-                                .clicked()
-                            {
-                                tab.view_mode = *m;
-                                tab.refresh_mode_map();
-                            }
-                        }
-                    })
-                    .response
-                    .on_hover_text(lang.tr("Mode tampil viewport"));
-                if ui
-                    .button(lang.tr("Cakupan…"))
-                    .on_hover_text(lang.tr("Batasi pencarian ke rentang baris (hemat untuk file besar)"))
-                    .clicked()
-                {
-                    tab.scope_open = true;
-                }
-                if ui
-                    .small_button("?")
-                    .on_hover_text(
-                        lang.tr("Filter menyembunyikan baris yang tidak cocok.\n\
-                         Token dipisah spasi; semua token inclusions harus ada (AND).\n\
-                         Awalan - berarti kecualikan.\n\
-                         key=value cocokkan field baris JSON (mis. level=ERROR).\n\n\
-                         Contoh:\n  ERROR            hanya baris error\n  ERROR -DEBUG     error tanpa debug\n  level=ERROR      field JSON level\n  OrderService     teks spesifik"),
-                    )
-                    .clicked()
-                {
-                    tab.doc.status = lang.tr(
-                        "Filter: pisahkan token dengan spasi, awalan - mengecualikan. Contoh: ERROR -DEBUG",
-                    ).to_string();
-                }
-                if ui
-                    .button(lang.tr("Rentang waktu…"))
-                    .on_hover_text(lang.tr("Tampilkan hanya baris dalam rentang cap waktu"))
-                    .clicked()
-                {
-                    open_range = true;
-                    ui.close();
-                }
-                }); // tutup menu Lainnya
-            }); // tutup baris Filter satu baris
-            // Chip tegas saat filter aktif (1 baris).
-            if tab.doc.filter_active {
-                ui.horizontal(|ui| {
-                    let total = if tab.doc.index.complete {
-                        tab.doc.index.total_lines
-                    } else {
-                        tab.doc.line_count_estimate()
-                    };
-                    ui.colored_label(
-                        egui::Color32::from_rgb(120, 200, 255),
-                        lang.f3("Filter aktif: {} · {}/{} baris", tab.doc.filter.raw.clone(), format_count(tab.doc.filter_map.len()), format_count(total)),
-                    );
-                    if ui.small_button(lang.tr("Hapus")).clicked() {
-                        tab.filter_text.clear();
-                        tab.start_filter(String::new());
-                    }
-                });
-            }
         });
 
         if open_range {
@@ -567,5 +451,167 @@ impl AsisLogApp {
         if close {
             self.zen_search_open = false;
         }
+    }
+}
+
+/// Filter controls as one row segment (drawn in the context row, so the
+/// chrome is one row shorter). The active state is shown inline.
+pub(crate) fn filter_controls(
+    ui: &mut egui::Ui,
+    tab: &mut crate::app::tab::TabState,
+    lang: crate::i18n::Lang,
+    open_range: &mut bool,
+    filter_all: &mut bool,
+) {
+                ui.horizontal(|ui| {
+                ui.label(lang.tr("Filter"));
+                let w = (ui.available_width() - 330.0).clamp(140.0, 360.0);
+                // Placeholder is clearly an EXAMPLE (dim italic, "contoh:"):
+                // the old bare "ERROR -DEBUG" read like an active filter.
+                let fresp = ui.add(
+                    egui::TextEdit::singleline(&mut tab.filter_text)
+                        .id(egui::Id::new("saring"))
+                        .hint_text(
+                            egui::RichText::new(lang.tr("contoh: ERROR -DEBUG · Enter = terapkan"))
+                                .italics()
+                                .color(ui.visuals().weak_text_color().gamma_multiply(0.8)),
+                        )
+                        .desired_width(w),
+                );
+                // Enter really applies (the hint always promised it).
+                let enter = fresp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button(lang.tr("Terapkan")).clicked() || enter {
+                    let q = tab.filter_text.clone();
+                    let cs = tab.case_sensitive;
+                    tab.doc.filter = parse_filter(&q, cs);
+                    tab.start_filter(q);
+                }
+                if ui.button(lang.tr("Bersihkan")).clicked() {
+                    tab.filter_text.clear();
+                    tab.start_filter(String::new());
+                }
+                // Jadikan filter: konversi query Cari -> Filter (pindah ke sini
+                // agar baris hero Cari tetap 1 baris fokus).
+                {
+                    let can_filter = !tab.search_text.trim().is_empty();
+                    if ui.add_enabled(can_filter, egui::Button::new(lang.tr("Jadikan filter")))
+                        .on_hover_text(lang.tr("Konversi query pencarian ke filter permanen"))
+                        .on_disabled_hover_text(lang.tr("Ketik dulu query di kolom Cari, lalu jadikan filter permanen"))
+                        .clicked()
+                    {
+                        if tab.regex_on {
+                            tab.doc.status = lang.tr("Pencarian regex tidak dapat dijadikan filter token.").to_string();
+                        } else {
+                            match crate::engine::query::parse_query(&tab.search_text) {
+                                Ok(ast) => match crate::engine::query::to_filter_string(&ast) {
+                                    Ok(ft) => {
+                                        tab.filter_text = ft.clone();
+                                        let cs = tab.case_sensitive;
+                                        tab.doc.filter = parse_filter(&ft, cs);
+                                        tab.start_filter(ft);
+                                        tab.doc.status = lang.f1("Filter diterapkan: {}", tab.filter_text.clone());
+                                    }
+                                    Err(reason) => {
+                                        tab.doc.status = lang.f1("Gagal konversi ke filter: {}", lang.tr_status(&reason));
+                                    }
+                                },
+                                Err(e) => {
+                                    tab.doc.status = lang.f1("Query pencarian tidak valid: {}", lang.tr_status(&e));
+                                }
+                            }
+                        }
+                    }
+                }
+                crate::ui::icons::menu_drop_down(ui, lang.tr("Lainnya"), |ui| {
+                    if ui.button(lang.tr("Ke semua tab")).on_hover_text(lang.tr("Terapkan filter ini ke semua tab (korelasi)")).clicked()
+                    {
+                        *filter_all = true;
+                        ui.close();
+                    }
+                egui::ComboBox::from_id_salt("viewmode")
+                    .selected_text(format!("{}: {}", lang.tr("Tampil"), tab.view_mode.nama_in(lang)))
+                    .show_ui(ui, |ui| {
+                        for m in ViewMode::semua() {
+                            if ui
+                                .selectable_label(tab.view_mode == *m, m.nama_in(lang))
+                                .on_hover_text(match m {
+                                    ViewMode::All => lang.tr("Semua baris (atau hasil filter)"),
+                                    ViewMode::Hits => lang.tr("Hanya baris hasil pencarian"),
+                                    ViewMode::Marks => lang.tr("Hanya baris penanda"),
+                                })
+                                .clicked()
+                            {
+                                tab.view_mode = *m;
+                                tab.refresh_mode_map();
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(lang.tr("Mode tampil viewport"));
+                if ui
+                    .button(lang.tr("Cakupan…"))
+                    .on_hover_text(lang.tr("Batasi pencarian ke rentang baris (hemat untuk file besar)"))
+                    .clicked()
+                {
+                    tab.scope_open = true;
+                }
+                if ui
+                    .small_button("?")
+                    .on_hover_text(
+                        lang.tr("Filter menyembunyikan baris yang tidak cocok.\n\
+                         Token dipisah spasi; semua token inclusions harus ada (AND).\n\
+                         Awalan - berarti kecualikan.\n\
+                         key=value cocokkan field baris JSON (mis. level=ERROR).\n\n\
+                         Contoh:\n  ERROR            hanya baris error\n  ERROR -DEBUG     error tanpa debug\n  level=ERROR      field JSON level\n  OrderService     teks spesifik"),
+                    )
+                    .clicked()
+                {
+                    tab.doc.status = lang.tr(
+                        "Filter: pisahkan token dengan spasi, awalan - mengecualikan. Contoh: ERROR -DEBUG",
+                    ).to_string();
+                }
+                if ui
+                    .button(lang.tr("Rentang waktu…"))
+                    .on_hover_text(lang.tr("Tampilkan hanya baris dalam rentang cap waktu"))
+                    .clicked()
+                {
+                    *open_range = true;
+                    ui.close();
+                }
+                }); // tutup menu Lainnya
+                if tab.doc.filter_active {
+                    let total = if tab.doc.index.complete {
+                        tab.doc.index.total_lines
+                    } else {
+                        tab.doc.line_count_estimate()
+                    };
+                    ui.colored_label(
+                        egui::Color32::from_rgb(120, 200, 255),
+                        lang.f2("aktif · {}/{} baris", format_count(tab.doc.filter_map.len()), format_count(total)),
+                    )
+                    .on_hover_text(tab.doc.filter.raw.clone());
+                }
+            }); // tutup baris Filter satu baris
+}
+
+/// Short, language-neutral ETA: "8s", "2m05s", "1h04m".
+pub(crate) fn fmt_eta(secs: f64) -> String {
+    let s = secs.max(0.0).round() as u64;
+    if s < 60 {
+        format!("{s}s")
+    } else if s < 3600 {
+        format!("{}m{:02}s", s / 60, s % 60)
+    } else {
+        format!("{}h{:02}m", s / 3600, (s % 3600) / 60)
+    }
+}
+
+#[cfg(test)]
+mod eta_tests {
+    #[test]
+    fn eta_formats() {
+        assert_eq!(super::fmt_eta(8.4), "8s");
+        assert_eq!(super::fmt_eta(125.0), "2m05s");
+        assert_eq!(super::fmt_eta(3840.0), "1h04m");
     }
 }

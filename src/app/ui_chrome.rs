@@ -143,11 +143,11 @@ impl AsisLogApp {
             }
         }
         // Hasil cek versi latar (sekali jalan per klik/startup).
-        if let Some(rx) = &self.update_rx {
+        if let Some(rx) = &self.updates.rx {
             let done: Vec<crate::app::update::UpdateOutcome> = rx.try_iter().collect();
             if let Some(last) = done.into_iter().last() {
                 let lang = self.lang;
-                self.update_status = match last {
+                self.updates.status = match last {
                     crate::app::update::UpdateOutcome::Newer(v) => lang.f2(
                         "Versi baru tersedia: {} (kini {}).",
                         v,
@@ -160,7 +160,7 @@ impl AsisLogApp {
                         lang.f1("Gagal cek versi: {}", lang.tr_status(&e))
                     }
                 };
-                self.update_rx = None;
+                self.updates.rx = None;
             }
         }
     }
@@ -502,6 +502,13 @@ impl AsisLogApp {
                         self.palette_query.clear();
                         self.palette_selected = 0;
                     }
+                    ui.separator();
+                    // Tabs take the space between the menus and the
+                    // utilities: one chrome row instead of two.
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.separator();
+                        self.render_tab_strip(ui, ctx);
+                    });
                 });
             });
             // Terapkan aksi menu File/Alat yang tertunda (di luar pinjam UI).
@@ -538,10 +545,10 @@ impl AsisLogApp {
                 }
             }
             if open_hl {
-                self.hl_open = true;
+                self.hl_form.open = true;
             }
             if open_scratch {
-                self.scratch_open = true;
+                self.scratch.open = true;
             }
             if toggle_analyze {
                 self.analyze_open = !self.analyze_open;
@@ -549,7 +556,13 @@ impl AsisLogApp {
             if range_open_menu {
                 self.range_open = true;
             }
-            // Baris tab (gulir mendatar bila banyak, tidak terpotong).
+        });
+    }
+
+    /// Tab strip, drawn in the menu row (one row instead of two).
+    /// P1-15: middle click closes; drag reorders; right click = context
+    /// menu (close / move / rename / copy path / open folder).
+    fn render_tab_strip(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
             // P1-15: klik-tengah tutup; drag reorder; klik kanan menu konteks
             // (tutup / pindah / rename / salin path / buka folder).
             if !self.tabs.is_empty() {
@@ -564,11 +577,9 @@ impl AsisLogApp {
                             for (i, t) in self.tabs.iter().enumerate() {
                                 let sel = i == self.current;
                                 let base = t.display_name();
-                                let name = if sel {
-                                    format!("* {}", base)
-                                } else {
-                                    base.to_string()
-                                };
+                                // No "* " prefix: in every editor `*` means "unsaved
+                                // changes" — misleading in a read-only viewer.
+                                let name = base.to_string();
                                 let lab = ui.selectable_label(sel, name).on_hover_text(t.doc.path.display().to_string());
                                 // Klik tengah = tutup (klogg parity).
                                 if lab.middle_clicked() {
@@ -732,6 +743,5 @@ impl AsisLogApp {
                         });
                     });
             }
-        });
     }
 }

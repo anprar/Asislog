@@ -1,5 +1,5 @@
-// English comments: open archives (zip/tar/tar.gz/gz/bz2/xz/7z and the
-// tar+bz2 / tar+xz combos) by extracting the most relevant text entry to
+// English comments: open archives (zip/tar/tar.gz/gz/bz2/xz/zst/7z and the
+// tar+bz2 / tar+xz / tar+zst combos) by extracting the most relevant text entry to
 // temp, then viewing it like a plain file.
 // Pure-Rust decoders only (portable, no system libraries).
 
@@ -15,6 +15,8 @@ pub enum ArchiveKind {
     TarBz2,
     Xz,
     TarXz,
+    Zstd,
+    TarZst,
     SevenZ,
 }
 
@@ -33,6 +35,8 @@ pub fn detect(path: &Path) -> Option<ArchiveKind> {
         Some(ArchiveKind::TarBz2)
     } else if name.ends_with(".tar.xz") || name.ends_with(".txz") || name.ends_with(".tlz") {
         Some(ArchiveKind::TarXz)
+    } else if name.ends_with(".tar.zst") || name.ends_with(".tar.zstd") || name.ends_with(".tzst") {
+        Some(ArchiveKind::TarZst)
     } else if name.ends_with(".tar") {
         Some(ArchiveKind::Tar)
     } else if name.ends_with(".gz") {
@@ -41,6 +45,8 @@ pub fn detect(path: &Path) -> Option<ArchiveKind> {
         Some(ArchiveKind::Bzip2)
     } else if name.ends_with(".xz") {
         Some(ArchiveKind::Xz)
+    } else if name.ends_with(".zst") || name.ends_with(".zstd") {
+        Some(ArchiveKind::Zstd)
     } else if name.ends_with(".7z") {
         Some(ArchiveKind::SevenZ)
     } else {
@@ -81,6 +87,14 @@ fn detect_magic(path: &Path) -> Option<ArchiveKind> {
     }
     if n >= 6 && &buf[0..6] == b"7z\xBC\xAF\x27\x1C" {
         return Some(ArchiveKind::SevenZ);
+    }
+    // zstd frame magic 28 B5 2F FD, or a leading skippable frame
+    // (5? 2A 4D 18, e.g. pzstd/seekable metadata) before the real frames.
+    if n >= 4
+        && (buf[0..4] == [0x28, 0xB5, 0x2F, 0xFD]
+            || (buf[0] & 0xF0 == 0x50 && buf[1..4] == [0x2A, 0x4D, 0x18]))
+    {
+        return Some(ArchiveKind::Zstd);
     }
     if n >= 262 && &buf[257..262] == b"ustar" {
         return Some(ArchiveKind::Tar);
@@ -199,6 +213,20 @@ pub fn open_maybe_archive(path: &Path) -> Result<OpenedFile, String> {
             let note = format!("Dari xz: {}", path.display());
             redirect_tar_if_needed(&out, &note)
         }
+        ArchiveKind::Zstd => {
+            let f = std::fs::File::open(path)
+                .map_err(|e| format!("Gagal membuka zstd: {}", e))?;
+            let mut dec = ZstdReader::new(f);
+            let dir = temp_dir_for(&stem)?;
+            let base = stem.strip_suffix(".tar").unwrap_or(&stem);
+            let out = dir.join(sanitize(base));
+            let mut w = std::fs::File::create(&out)
+                .map_err(|e| format!("Gagal mengekstrak: {}", e))?;
+            std::io::copy(&mut dec, &mut w)
+                .map_err(|e| format!("Zstd tidak valid: {}", e))?;
+            let note = format!("Dari zstd: {}", path.display());
+            redirect_tar_if_needed(&out, &note)
+        }
         ArchiveKind::Zip => {
             let f = std::fs::File::open(path)
                 .map_err(|e| format!("Gagal membuka zip: {}", e))?;
@@ -241,7 +269,7 @@ pub fn open_maybe_archive(path: &Path) -> Result<OpenedFile, String> {
                 .map_err(|e| format!("Gagal mengekstrak: {}", e))?;
             Ok(OpenedFile { path: out.clone(), temp: Some(out), note })
         }
-        ArchiveKind::Tar | ArchiveKind::TarGz | ArchiveKind::TarBz2 => {
+        ArchiveKind::Tar | ArchiveKind::TarGz | ArchiveKind::TarBz2 | ArchiveKind::TarZst => {
             open_tar_source(&stem, || {
                 let f = std::fs::File::open(path)
                     .map_err(|e| format!("Gagal membuka tar: {}", e))?;
@@ -249,6 +277,8 @@ pub fn open_maybe_archive(path: &Path) -> Result<OpenedFile, String> {
                     Ok(Box::new(flate2::read::MultiGzDecoder::new(f)) as Box<dyn std::io::Read>)
                 } else if kind == ArchiveKind::TarBz2 {
                     Ok(Box::new(bzip2::read::BzDecoder::new(f)) as Box<dyn std::io::Read>)
+                } else if kind == ArchiveKind::TarZst {
+                    Ok(Box::new(ZstdReader::new(f)) as Box<dyn std::io::Read>)
                 } else {
                     Ok(Box::new(f) as Box<dyn std::io::Read>)
                 }
@@ -281,7 +311,94 @@ pub fn open_maybe_archive(path: &Path) -> Result<OpenedFile, String> {
     }
 }
 
-/// Shared collect → rank → extract flow for tar sources (plain/gz/bz2).
+/// Streaming multi-frame zstd reader. ruzstd's `StreamingDecoder` stops
+/// after ONE frame, but real files are often several concatenated frames
+/// (appended logs, pzstd, `cat a.zst b.zst`) and may carry skippable
+/// frames: decode them all back-to-back like `zstd -d`, skip skippable
+/// frames, and verify each frame's content checksum when present.
+/// Memory stays bounded by the frame window (ruzstd rejects windows over
+/// its 128 MB default, same as `zstd` without `--long`).
+struct ZstdReader<R: std::io::Read> {
+    src: std::io::BufReader<R>,
+    dec: ruzstd::decoding::FrameDecoder,
+    in_frame: bool,
+}
+
+impl<R: std::io::Read> ZstdReader<R> {
+    fn new(src: R) -> Self {
+        Self {
+            src: std::io::BufReader::with_capacity(256 * 1024, src),
+            dec: ruzstd::decoding::FrameDecoder::new(),
+            in_frame: false,
+        }
+    }
+
+    /// Verify the finished frame's checksum (only when the frame has one).
+    fn check_frame(&self) -> std::io::Result<()> {
+        if let (Some(want), Some(got)) =
+            (self.dec.get_checksum_from_data(), self.dec.get_calculated_checksum())
+        {
+            if want != got {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "checksum mismatch",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<R: std::io::Read> std::io::Read for ZstdReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
+        use ruzstd::decoding::BlockDecodingStrategy;
+        use std::io::BufRead;
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.in_frame {
+                while self.dec.can_collect() == 0 && !self.dec.is_finished() {
+                    self.dec
+                        .decode_blocks(&mut self.src, BlockDecodingStrategy::UptoBlocks(1))
+                        .map_err(std::io::Error::other)?;
+                }
+                let n = self.dec.read(buf)?;
+                if n > 0 {
+                    return Ok(n);
+                }
+                // Finished and fully drained: next frame (or EOF).
+                self.check_frame()?;
+                self.in_frame = false;
+            }
+            if self.src.fill_buf()?.is_empty() {
+                return Ok(0);
+            }
+            match self.dec.reset(&mut self.src) {
+                Ok(()) => self.in_frame = true,
+                Err(FrameDecoderError::ReadFrameHeaderError(
+                    ReadFrameHeaderError::SkipFrame { length, .. },
+                )) => {
+                    let want = u64::from(length);
+                    let got = std::io::copy(
+                        &mut std::io::Read::by_ref(&mut self.src).take(want),
+                        &mut std::io::sink(),
+                    )?;
+                    if got != want {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "truncated skippable frame",
+                        ));
+                    }
+                }
+                Err(e) => return Err(std::io::Error::other(e)),
+            }
+        }
+    }
+}
+
+/// Shared collect → rank → extract flow for tar sources (plain/gz/bz2/zst).
 fn open_tar_source(
     stem: &str,
     open: impl Fn() -> Result<Box<dyn std::io::Read>, String>,
@@ -337,14 +454,14 @@ fn collect_tar<R: std::io::Read>(
 fn is_skip_name(low: &str) -> bool {
     [
         ".png", ".jpg", ".exe", ".dll", ".so", ".bin", ".gz", ".zip", ".bz2",
-        ".xz", ".7z", ".zst", ".lzma",
+        ".xz", ".7z", ".zst", ".zstd", ".lzma",
     ]
     .iter()
     .any(|x| low.ends_with(x))
 }
 
 /// A decoded single stream that quacks like tar (ustar at offset 257) is
-/// really a misnamed `.tar.gz`/`.tar.bz2`/`.tar.xz`: run entry picking on
+/// really a misnamed `.tar.gz`/`.tar.bz2`/`.tar.xz`/`.tar.zst`: run entry picking on
 /// the decoded file instead of showing the raw tar blob.
 fn is_tar_stream(path: &Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
@@ -698,8 +815,106 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // Real zstd bytes from the reference libzstd 1.5.7 (level 19, content
+    // checksum on, via python-zstandard): the payloads match REAL_XZ /
+    // REAL_TXZ, so the read path is proven on genuine FSE/Huffman blocks,
+    // not only on ruzstd's own (Fastest-level) encoder output.
+    const REAL_ZST: &[u8] = &[40, 181, 47, 253, 100, 46, 9, 213, 5, 0, 242, 72, 28, 24, 96, 119, 14, 68, 180, 255, 191, 73, 165, 167, 194, 78, 154, 134, 229, 173, 49, 249, 129, 49, 8, 144, 200, 1, 200, 255, 255, 255, 127, 24, 5, 49, 8, 111, 13, 57, 140, 130, 24, 132, 55, 207, 205, 74, 33, 157, 203, 204, 196, 155, 163, 32, 189, 232, 70, 201, 130, 78, 246, 172, 219, 246, 45, 14, 3, 204, 138, 153, 89, 88, 217, 116, 130, 203, 78, 138, 75, 103, 87, 172, 229, 90, 215, 210, 122, 117, 21, 233, 6, 219, 81, 204, 100, 67, 178, 37, 249, 246, 121, 207, 163, 108, 227, 132, 219, 14, 28, 32, 28, 20, 231, 7, 34, 168, 129, 212, 75, 203, 187, 118, 49, 128, 131, 98, 235, 49, 4, 223, 16, 26, 194, 140, 240, 207, 8, 59, 70, 249, 1, 52, 37, 8, 77, 9, 210, 177, 254, 218, 20, 165, 40, 165, 50, 180, 93, 52, 118, 33, 98, 7, 139, 97, 191, 233, 24, 199, 56, 198, 12, 72, 90, 243, 31, 1, 248, 206, 150, 190, 168, 2, 49, 13, 60, 65, 226, 100];
+    const REAL_TZST: &[u8] = &[40, 181, 47, 253, 100, 0, 39, 101, 3, 0, 210, 4, 16, 17, 160, 111, 32, 233, 159, 244, 212, 79, 85, 179, 184, 26, 217, 174, 56, 94, 41, 240, 153, 132, 146, 23, 239, 155, 175, 104, 146, 125, 171, 13, 10, 32, 109, 194, 216, 33, 212, 191, 22, 183, 135, 70, 39, 57, 241, 246, 62, 196, 221, 251, 28, 228, 125, 49, 21, 63, 97, 252, 251, 107, 56, 168, 2, 15, 32, 64, 51, 172, 219, 7, 192, 240, 32, 62, 191, 138, 199, 170, 122, 100, 140, 3, 72, 65, 204, 195, 11, 29, 177, 22, 58, 138, 3, 147, 7, 92, 34, 112, 80, 128, 133, 41, 131, 1, 41, 213, 231, 241];
+
+    #[test]
+    fn zst_real_reference_decodes() {
+        let dir = std::env::temp_dir().join(format!("asislog-zstreal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let zp = dir.join("real.log.zst");
+        std::fs::write(&zp, REAL_ZST).unwrap();
+        let opened = open_maybe_archive(&zp).unwrap();
+        assert_eq!(std::fs::read_to_string(&opened.path).unwrap(), real_xz_log_text());
+        assert!(opened.note.contains("zstd"));
+        let tp = dir.join("real.tar.zst");
+        std::fs::write(&tp, REAL_TZST).unwrap();
+        let opened = open_maybe_archive(&tp).unwrap();
+        assert_eq!(std::fs::read_to_string(&opened.path).unwrap(), "line1\nline2\n");
+        assert!(opened.note.contains("catalina.out"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zst_roundtrip_multiframe_skippable_and_tar() {
+        use ruzstd::encoding::{compress_to_vec, CompressionLevel};
+        let dir = std::env::temp_dir().join(format!("asislog-zsttest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Single frame (ruzstd's own encoder, real compressed blocks).
+        let zp = dir.join("a.log.zstd");
+        std::fs::write(&zp, compress_to_vec(&b"hello zstd\n"[..], CompressionLevel::Fastest))
+            .unwrap();
+        let opened = open_maybe_archive(&zp).unwrap();
+        assert_eq!(std::fs::read_to_string(&opened.path).unwrap(), "hello zstd\n");
+        assert!(opened.note.contains("zstd"));
+        // Leading skippable frame + two concatenated frames (appended logs,
+        // pzstd): all frames decode, skippable one is ignored, and the
+        // extensionless file is still sniffed as zstd by magic.
+        let mut multi = vec![0x50, 0x2A, 0x4D, 0x18, 3, 0, 0, 0, 9, 9, 9];
+        multi.extend(compress_to_vec(&b"part one\n"[..], CompressionLevel::Fastest));
+        multi.extend(compress_to_vec(&b"part two\n"[..], CompressionLevel::Uncompressed));
+        let mp = dir.join("multi");
+        std::fs::write(&mp, &multi).unwrap();
+        assert_eq!(detect(&mp), Some(ArchiveKind::Zstd));
+        let opened = open_maybe_archive(&mp).unwrap();
+        assert_eq!(std::fs::read_to_string(&opened.path).unwrap(), "part one\npart two\n");
+        // .tzst streams straight into the tar flow.
+        let mut tar_bytes = Vec::new();
+        {
+            let mut ar = tar::Builder::new(&mut tar_bytes);
+            let mut h = tar::Header::new_gnu();
+            h.set_size(12);
+            h.set_mode(0o644);
+            h.set_cksum();
+            ar.append_data(&mut h, "big/catalina.out", &b"line1\nline2\n"[..]).unwrap();
+            ar.finish().unwrap();
+        }
+        let tp = dir.join("a.tzst");
+        std::fs::write(&tp, compress_to_vec(&tar_bytes[..], CompressionLevel::Fastest)).unwrap();
+        let opened = open_maybe_archive(&tp).unwrap();
+        assert_eq!(std::fs::read_to_string(&opened.path).unwrap(), "line1\nline2\n");
+        assert!(opened.note.contains("catalina.out"));
+        // A misnamed tarball (plain .zst holding a tar) still picks the entry.
+        let mp = dir.join("bundle.zst");
+        std::fs::write(&mp, compress_to_vec(&tar_bytes[..], CompressionLevel::Fastest)).unwrap();
+        let opened = open_maybe_archive(&mp).unwrap();
+        assert!(opened.note.contains("catalina.out"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zst_corrupt_and_truncated_are_errors() {
+        let dir = std::env::temp_dir().join(format!("asislog-zstbad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Flipped content checksum (last 4 bytes of the frame).
+        let mut bad = REAL_ZST.to_vec();
+        let last = bad.len() - 1;
+        bad[last] ^= 0xFF;
+        let bp = dir.join("bad.log.zst");
+        std::fs::write(&bp, &bad).unwrap();
+        assert!(open_maybe_archive(&bp).is_err());
+        // Truncated mid-frame.
+        std::fs::write(&bp, &REAL_ZST[..REAL_ZST.len() / 2]).unwrap();
+        assert!(open_maybe_archive(&bp).is_err());
+        // Garbage after a valid frame is not silently accepted.
+        let mut trail = REAL_ZST.to_vec();
+        trail.extend_from_slice(b"garbage!");
+        std::fs::write(&bp, &trail).unwrap();
+        assert!(open_maybe_archive(&bp).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn detect_magic_and_new_extensions() {
+        assert_eq!(detect(Path::new("a.ZST")), Some(ArchiveKind::Zstd));
+        assert_eq!(detect(Path::new("a.log.zstd")), Some(ArchiveKind::Zstd));
+        assert_eq!(detect(Path::new("a.tar.zst")), Some(ArchiveKind::TarZst));
+        assert_eq!(detect(Path::new("a.TAR.ZSTD")), Some(ArchiveKind::TarZst));
+        assert_eq!(detect(Path::new("a.tzst")), Some(ArchiveKind::TarZst));
         assert_eq!(detect(Path::new("a.BZ2")), Some(ArchiveKind::Bzip2));
         assert_eq!(detect(Path::new("a.tbz2")), Some(ArchiveKind::TarBz2));
         assert_eq!(detect(Path::new("a.txz")), Some(ArchiveKind::TarXz));
@@ -715,6 +930,8 @@ mod tests {
         assert_eq!(detect(&noext), Some(ArchiveKind::SevenZ));
         std::fs::write(&noext, b"\xFD7zXZ\x00....").unwrap();
         assert_eq!(detect(&noext), Some(ArchiveKind::Xz));
+        std::fs::write(&noext, b"\x28\xB5\x2F\xFD....").unwrap();
+        assert_eq!(detect(&noext), Some(ArchiveKind::Zstd));
         std::fs::write(&noext, b"plain log line\n").unwrap();
         assert_eq!(detect(&noext), None);
         let _ = std::fs::remove_dir_all(&dir);

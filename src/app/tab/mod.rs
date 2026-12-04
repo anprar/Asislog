@@ -126,6 +126,8 @@ pub(crate) struct TabState {
     pub(crate) current_hit: Option<usize>,
     /// Progress pindaian pencarian (diperbarui per batch).
     pub(crate) search_scanned: u64,
+    /// When the running scan started (throughput / ETA in the search row).
+    pub(crate) search_started: Option<std::time::Instant>,
     pub(crate) search_total: u64,
     /// Exact in-scope match total for the current query (see
     /// `SearchBatchMsg::grand_total`). Equals `hits.len()` unless
@@ -190,7 +192,7 @@ pub(crate) struct TabState {
     /// or clear stops it promptly instead of wasting a full scan).
     pub(crate) filter_cancel: Arc<AtomicBool>,
     /// Peta bucket ERROR/WARN (512 byte) + ukuran file saat dipindai.
-    pub(crate) marker_bits: Option<Vec<u8>>,
+    pub(crate) marker_bits: Option<crate::app::MarkerMap>,
     pub(crate) marker_size: u64,
     pub(crate) marker_rx: Option<mpsc::Receiver<MarkerUpdate>>,
     /// Cancel flag untuk marker scan latar (tab ditutup/rotasi).
@@ -336,6 +338,7 @@ impl TabState {
             regex_complex: false,
             current_hit: None,
             search_scanned: 0,
+            search_started: None,
             search_total: 0,
             search_grand_total: 0,
             merge_base: 0,

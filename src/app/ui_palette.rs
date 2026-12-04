@@ -18,6 +18,13 @@ pub const PALETTE_ACTIONS: &[PaletteAction] = &[
     PaletteAction { title: "Panel belah (dual-pane hasil)", shortcut: "", category: "Tampilan", id: "toggle_split" },
     PaletteAction { title: "Toggle Ikuti log (LIVE)", shortcut: "Ctrl+Shift+F", category: "Log", id: "toggle_follow" },
     PaletteAction { title: "Ke baris / cap waktu…", shortcut: "Ctrl+G", category: "Navigasi", id: "goto_line" },
+    PaletteAction { title: "Ke awal file", shortcut: "Ctrl+Home", category: "Navigasi", id: "goto_top" },
+    PaletteAction { title: "Ke akhir file", shortcut: "Ctrl+End", category: "Navigasi", id: "goto_bottom" },
+    PaletteAction { title: "Tampilkan semua baris (sorot hasil)", shortcut: "", category: "Tampilan", id: "view_all" },
+    PaletteAction { title: "Tampilkan hanya baris yang cocok", shortcut: "", category: "Tampilan", id: "view_matches" },
+    PaletteAction { title: "Fokus kolom Filter", shortcut: "", category: "Navigasi", id: "focus_filter" },
+    PaletteAction { title: "Cakupan baris…", shortcut: "", category: "Navigasi", id: "open_scope" },
+    PaletteAction { title: "Rentang waktu…", shortcut: "", category: "Navigasi", id: "open_time_range" },
     PaletteAction { title: "Ekspor hasil pencarian…", shortcut: "Ctrl+E", category: "Ekspor", id: "export_hits" },
     PaletteAction { title: "Tiket Markdown Jira (1-klik)", shortcut: "", category: "Ekspor", id: "export_jira" },
     PaletteAction { title: "Tambah / Hapus Penanda baris", shortcut: "Ctrl+B", category: "Penanda", id: "toggle_bookmark" },
@@ -223,8 +230,8 @@ impl AsisLogApp {
                     }
                 }
             }
-            "open_scratch" => self.scratch_open = true,
-            "open_highlights" => self.hl_open = true,
+            "open_scratch" => self.scratch.open = true,
+            "open_highlights" => self.hl_form.open = true,
             "save_workspace" => {
                 if let Some(p) = rfd::FileDialog::new()
                     .add_filter("JSON", &["json"])
@@ -248,7 +255,7 @@ impl AsisLogApp {
             }
             "toggle_hist" => self.hist_panel_open = !self.hist_panel_open,
             "open_top_n" => {
-                self.top_n_open = true;
+                self.top_n.open = true;
                 if !self.tabs.is_empty() {
                     let cur = self.current.min(self.tabs.len() - 1);
                     self.start_top_n(cur, crate::engine::top_n::TopKind::Errors);
@@ -306,6 +313,40 @@ impl AsisLogApp {
                     tab.doc.status = st;
                 }
             }
+            "goto_top" => {
+                if let Some(tab) = self.current_tab_mut() {
+                    tab.top_row = 0;
+                    tab.doc.stick_bottom = false;
+                }
+            }
+            "goto_bottom" => {
+                if let Some(tab) = self.current_tab_mut() {
+                    tab.top_row = tab.total_view_rows().saturating_sub(tab.last_visible.max(1));
+                    tab.doc.stick_bottom = true;
+                }
+            }
+            "view_all" | "view_matches" => {
+                let mode = if id == "view_all" {
+                    super::ViewMode::All
+                } else {
+                    super::ViewMode::Hits
+                };
+                if let Some(tab) = self.current_tab_mut() {
+                    tab.view_mode = mode;
+                    tab.refresh_mode_map();
+                }
+            }
+            "focus_filter" => {
+                if !self.zen_mode {
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::new("saring")));
+                }
+            }
+            "open_scope" => {
+                if let Some(tab) = self.current_tab_mut() {
+                    tab.scope_open = true;
+                }
+            }
+            "open_time_range" => self.range_open = true,
             "open_shortcuts" => self.shortcuts_open = true,
             "reload_file" => self.reload_current_tab(),
             "quit_app" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),

@@ -97,10 +97,10 @@ impl AsisLogApp {
                         self.tabs[cur_idx].nav_to(ln);
                     }
                     if let Some((ln, label, color)) = rename {
-                        self.rename_line = ln;
-                        self.rename_label = label;
-                        self.rename_color = color;
-                        self.rename_open = true;
+                        self.mark_rename.line = ln;
+                        self.mark_rename.label = label;
+                        self.mark_rename.color = color;
+                        self.mark_rename.open = true;
                     }
                     if let Some(ln) = delete {
                         // Hapus via modal konfirmasi (tak langsung).
@@ -160,22 +160,6 @@ impl AsisLogApp {
                             } else {
                                 lang.tr("Filter: mati").to_string()
                             });
-                            ui.separator();
-                            let total_rows = tab.total_view_rows();
-                            // Jujur: 100% tepat saat viewport mencapai akhir;
-                            // "~" saat total masih estimasi (indeks berjalan).
-                            let at_end = total_rows > 0
-                                && tab.top_row + tab.last_visible.max(1) >= total_rows;
-                            let pos = if at_end {
-                                100.0
-                            } else if total_rows > 0 {
-                                tab.top_row as f64 / total_rows as f64 * 100.0
-                            } else {
-                                0.0
-                            };
-                            ui.label(lang.f3("Pos: baris {} ({}{}%)", format_count(
-                                    tab.row_to_line(tab.top_row).unwrap_or(1)
-                                ), if tab.doc.index.complete { "" } else { "~" }, format!("{:.0}", pos.clamp(0.0, 100.0))));
                             if !tab.doc.status.is_empty() {
                                 ui.separator();
                                 ui.label(lang.tr_status(&tab.doc.status.clone()));
@@ -199,6 +183,20 @@ impl AsisLogApp {
                         || t.doc.search_in_progress
                         || t.doc.search_error.is_some())
         };
+        // Nothing to show (no query, no hits, no snapshots, not split):
+        // skip the panel entirely instead of an empty "Hasil (0)" header.
+        let idle = {
+            let t = &self.tabs[cur_idx];
+            !split
+                && t.search_text.trim().is_empty()
+                && t.doc.hits.is_empty()
+                && !t.doc.search_in_progress
+                && t.doc.search_error.is_none()
+                && t.kept.is_empty()
+        };
+        if idle {
+            return;
+        }
         let mut panel = egui::TopBottomPanel::bottom("hasil")
             .max_height(if split { 600.0 } else { 460.0 });
         if show_body {

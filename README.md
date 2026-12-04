@@ -37,11 +37,14 @@ Riwayat fitur tiap versi: lihat `CHANGELOG.md` (versi biner: `asislog --version`
 
 Biner rilis tanpa jendela console, dioptimasi kecepatan (`opt-level=3`,
 LTO, strip ≈ 12 MB), berikon + metadata versi (via `build.rs` +
-`assets/asislog.ico`), lalu dikompresi UPX `--lzma` (≈ 4 MB; budget
-CI 6 MB) dan di-ZIP.
+`assets/asislog.ico`), lalu di-ZIP. **Unduhan utama tidak dikompresi
+UPX**: executable ber-UPX adalah pemicu heuristik antivirus/SmartScreen
+yang klasik. Salinan UPX `--lzma` (≈ 4 MB; budget CI 6 MB) tetap
+diterbitkan sebagai unduhan opsional `asislog-windows-upx.exe` /
+`asislog-linux-upx`.
 CI (`release.yml`, picu tag `v*`) mengerjakan semuanya otomatis: tes →
-build Windows+Linux → smoke test `--version` → UPX → ZIP → SHA-256 →
-GitHub Release.
+build Windows+Linux+macOS → smoke test `--version` → salinan UPX → ZIP →
+SHA-256 → GitHub Release.
 
 Lokal (Windows):
 
@@ -51,7 +54,8 @@ cargo build --release
 winget install -e --id UPX.UPX          # sekali saja
 New-Item -ItemType Directory dist -Force | Out-Null
 Copy-Item .\target\release\asislog.exe .\dist\asislog-windows.exe
-upx --lzma --best .\dist\asislog-windows.exe
+Copy-Item .\dist\asislog-windows.exe .\dist\asislog-windows-upx.exe
+upx --lzma --best .\dist\asislog-windows-upx.exe   # opsional, unduhan kecil
 Compress-Archive .\dist\asislog-windows.exe .\dist\asislog-windows.zip -Force
 ```
 
@@ -72,7 +76,7 @@ Biner tetap single-file: tidak perlu dependensi runtime.
 Verifikasi keaslian unduhan & Mitigasi Antivirus (Windows Defender SmartScreen / WDSI):
 
 > [!NOTE]
-> Biner rilis portabel dikompresi menggunakan UPX dan dirilis tanpa sertifikat penandatangan kode (code-signing certificate EV) berbayar. Karena itu, Windows Defender SmartScreen mungkin menampilkan peringatan heuristik *"Windows protected your PC"* atau *"Unknown Publisher"*. Ini adalah false-positive umum pada utilitas open-source baru.
+> Biner rilis utama **tidak** dikompresi UPX (salinan `-upx` opsional saja), tetapi masih dirilis tanpa sertifikat penandatangan kode (code-signing certificate EV) berbayar. Karena itu, Windows Defender SmartScreen mungkin menampilkan peringatan heuristik *"Windows protected your PC"* atau *"Unknown Publisher"*. Ini adalah false-positive umum pada utilitas open-source baru.
 
 1. **Verifikasi Hash SHA-256**:
    Cocokkan hash biner dengan file `SHA256SUMS.txt` resmi pada rilis GitHub:
@@ -122,7 +126,7 @@ asislog --help                     tampilkan bantuan ringkas
   Menu **Riwayat v** berisi file terakhir + **favorit** (tombol F per baris).
   `Ctrl+Tab` / `Ctrl+Shift+Tab` pindah tab (berlaku juga saat mengetik
   di kolom teks, seperti peramban).
-  Arsip `.zip`/`.tar.gz`/`.tgz`/`.tar`/`.gz`/`.bz2`/`.tbz2`/`.xz`/`.txz`/`.7z`
+  Arsip `.zip`/`.tar.gz`/`.tgz`/`.tar`/`.gz`/`.bz2`/`.tbz2`/`.xz`/`.txz`/`.zst`/`.tar.zst`/`.7z`
   dibuka otomatis
   (entri teks terbesar diekstrak ke temp; dibersihkan saat tab ditutup).
   Menu **URL/teks v**: **Buka URL…** (unduh http(s) ke temp) dan

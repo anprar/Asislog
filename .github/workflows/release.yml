@@ -36,10 +36,12 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             out: asislog-windows.exe
+            upx_out: asislog-windows-upx.exe
             zip: asislog-windows.zip
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             out: asislog-linux
+            upx_out: asislog-linux-upx
             zip: asislog-linux.zip
           # macOS (Apple Silicon). Unsigned: first launch via right-click >
           # Open (Gatekeeper). No UPX (unsupported on modern macOS).
@@ -76,17 +78,25 @@ jobs:
       - name: Install UPX (Linux)
         if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install -y upx-ucl
-      - name: Compress with UPX (--lzma)
+      # The MAIN download stays uncompressed: UPX-packed executables are a
+      # classic antivirus / SmartScreen heuristic trigger. A UPX copy is
+      # still published as an optional small download (-upx suffix).
+      - name: Optional UPX copy (--lzma)
         if: matrix.os != 'macos-latest'
         shell: bash
-        run: upx --lzma --best "dist/${{ matrix.out }}"
+        run: |
+          cp "dist/${{ matrix.out }}" "dist/${{ matrix.upx_out }}"
+          upx --lzma --best "dist/${{ matrix.upx_out }}"
       - name: Size guard (catch profile regressions)
         if: matrix.os != 'macos-latest'
         shell: bash
         run: |
-          size=$(stat -c%s "dist/${{ matrix.out }}")
+          size=$(stat -c%s "dist/${{ matrix.upx_out }}")
           echo "packed bytes: $size"
           test "$size" -lt 6291456 || (echo "packed binary exceeds 6 MB budget" && exit 1)
+          plain=$(stat -c%s "dist/${{ matrix.out }}")
+          echo "plain bytes: $plain"
+          test "$plain" -lt 25165824 || (echo "plain binary exceeds 24 MB budget" && exit 1)
       - name: Pack ZIP (Windows)
         if: matrix.os == 'windows-latest'
         shell: powershell
@@ -100,12 +110,15 @@ jobs:
         run: |
           cd dist
           if command -v sha256sum >/dev/null; then sum="sha256sum"; else sum="shasum -a 256"; fi
-          $sum "${{ matrix.out }}" "${{ matrix.zip }}" > "SHA256SUMS-${{ matrix.out }}.txt"
+          files="${{ matrix.out }} ${{ matrix.zip }}"
+          if [ -n "${{ matrix.upx_out }}" ] && [ -f "${{ matrix.upx_out }}" ]; then files="$files ${{ matrix.upx_out }}"; fi
+          $sum $files > "SHA256SUMS-${{ matrix.out }}.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.out }}
           path: |
             dist/${{ matrix.out }}
+            dist/asislog-*-upx*
             dist/${{ matrix.zip }}
             dist/SHA256SUMS-${{ matrix.out }}.txt
           if-no-files-found: error

@@ -67,7 +67,6 @@ impl AsisLogApp {
                 // kedua agar tak ada grup yang memuai dan mendorong opsi
                 // lain keluar layar (scroll hanya bila jendela sempit).
                 ui.horizontal(|ui| {
-                ui.weak(egui::RichText::new(lang.tr("Konteks:")).small());
                 // Encoding override (kotaknya menjelaskan sendiri).
                 egui::ComboBox::from_id_salt("enc")
                     .selected_text(tab.doc.encoding().label())
@@ -159,7 +158,6 @@ impl AsisLogApp {
                     ));
                 ui.separator();
                 // Grup Navigasi: lompat baris + riwayat lokasi + ekspor.
-                ui.weak(egui::RichText::new(lang.tr("Navigasi:")).small());
                 if ui
                     .button(lang.tr("Ke baris…"))
                     .on_hover_text(lang.tr("Ke nomor baris, persen, akhir, atau cap waktu (Ctrl+G)"))
@@ -185,42 +183,6 @@ impl AsisLogApp {
                     .clicked()
                 {
                     tab.export_open = true;
-                }
-                ui.separator();
-                // Grup Alat: perkakas sekunder dalam satu submenu.
-                let mut open_marks = false;
-                let mut open_hl = false;
-                let mut open_scratch = false;
-                let mut toggle_analyze = false;
-                crate::ui::icons::menu_drop_down(ui, lang.tr("Alat"), |ui| {
-                    if ui.button(lang.tr("Penanda")).on_hover_text(lang.tr("Panel penanda (Ctrl+Shift+B)")).clicked() {
-                        open_marks = true;
-                        ui.close();
-                    }
-                    if ui.button(lang.tr("Sorotan…")).on_hover_text(lang.tr("Aturan highlight kustom (hanya viewport)")).clicked() {
-                        open_hl = true;
-                        ui.close();
-                    }
-                    if ui.button(lang.tr("Catatan")).on_hover_text(lang.tr("Scratchpad: catatan + base64/JWT/JSON/SQL")).clicked() {
-                        open_scratch = true;
-                        ui.close();
-                    }
-                    if ui.button(lang.tr("Analisis")).on_hover_text(lang.tr("Analisis Log (Parser · SQL · Gabung)")).clicked() {
-                        toggle_analyze = true;
-                        ui.close();
-                    }
-                });
-                if open_marks {
-                    tab.show_bookmarks = !tab.show_bookmarks;
-                }
-                if open_hl {
-                    self.hl_open = true;
-                }
-                if open_scratch {
-                    self.scratch_open = true;
-                }
-                if toggle_analyze {
-                    self.analyze_open = !self.analyze_open;
                 }
                 ui.separator();
                 // Grup LIVE: pantau ekor file (selaras bilah status).
@@ -252,6 +214,15 @@ impl AsisLogApp {
                         sess_touch = true;
                     }
                 }
+                ui.separator();
+                // Filter lives here (was its own row): one row shorter.
+                super::ui_search::filter_controls(
+                    ui,
+                    tab,
+                    lang,
+                    &mut self.filter_open_range,
+                    &mut self.filter_apply_all,
+                );
                 }); // tutup ui.horizontal satu baris
             }); // tutup ScrollArea mendatar
         });

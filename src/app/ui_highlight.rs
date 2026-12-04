@@ -27,7 +27,7 @@ use super::*;
 impl AsisLogApp {
     pub(crate) fn render_highlight(&mut self, ctx: &egui::Context) {
         // ---- jendela set sorotan ----
-        if self.hl_open {
+        if self.hl_form.open {
             let lang = self.lang;
             let mut dirty = false;
             let mut do_export = false;
@@ -56,9 +56,9 @@ impl AsisLogApp {
                                     }
                                 }
                             });
-                        ui.text_edit_singleline(&mut self.hl_set_name);
+                        ui.text_edit_singleline(&mut self.hl_form.set_name);
                         if ui.button(lang.tr("Buat")).clicked() {
-                            let name = self.hl_set_name.trim().to_string();
+                            let name = self.hl_form.set_name.trim().to_string();
                             if name.is_empty() {
                                 self.global_status =
                                     lang.tr("Nama set tidak boleh kosong.").to_string();
@@ -68,7 +68,7 @@ impl AsisLogApp {
                             } else {
                                 self.sets.push(HighlightSet { name: name.clone(), rules: Vec::new() });
                                 self.active_set = Some(name);
-                                self.hl_set_name.clear();
+                                self.hl_form.set_name.clear();
                                 dirty = true;
                             }
                         }
@@ -126,49 +126,49 @@ impl AsisLogApp {
                     ui.label(lang.tr("Tambah aturan ke set aktif:"));
                     ui.horizontal_wrapped(|ui| {
                         ui.label(lang.tr("Nama"));
-                        ui.text_edit_singleline(&mut self.hl_name);
+                        ui.text_edit_singleline(&mut self.hl_form.name);
                     });
                     ui.horizontal_wrapped(|ui| {
                         ui.label(lang.tr("Pola"));
-                        ui.text_edit_singleline(&mut self.hl_pattern);
+                        ui.text_edit_singleline(&mut self.hl_form.pattern);
                     });
                     ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut self.hl_regex, "Regex");
-                        ui.checkbox(&mut self.hl_case, lang.tr("Peka huruf"));
-                        ui.checkbox(&mut self.hl_whole, lang.tr("Baris penuh"));
-                        ui.checkbox(&mut self.hl_variate, lang.tr("Variasi warna"))
+                        ui.checkbox(&mut self.hl_form.regex, "Regex");
+                        ui.checkbox(&mut self.hl_form.case, lang.tr("Peka huruf"));
+                        ui.checkbox(&mut self.hl_form.whole, lang.tr("Baris penuh"));
+                        ui.checkbox(&mut self.hl_form.variate, lang.tr("Variasi warna"))
                             .on_hover_text(lang.tr("Warna sedikit beda per teks cocok"));
-                        ui.checkbox(&mut self.hl_groups_only, lang.tr("Hanya grup tangkap"))
+                        ui.checkbox(&mut self.hl_form.groups_only, lang.tr("Hanya grup tangkap"))
                             .on_hover_text(lang.tr("Regex saja: sorot grup (a|b) bukan seluruh cocok"));
                         egui::ComboBox::from_id_salt("hlcolor")
                             .selected_text(color_name_lang(
-                                highlight_keys()[self.hl_color_idx % highlight_keys().len()].0,
+                                highlight_keys()[self.hl_form.color_idx % highlight_keys().len()].0,
                                 lang,
                             ))
                             .show_ui(ui, |ui| {
                                 for (k, _) in highlight_keys() {
                                     let disp = color_name_lang(k, lang);
-                                    ui.selectable_value(&mut self.hl_color_idx, key_index(k), disp);
+                                    ui.selectable_value(&mut self.hl_form.color_idx, key_index(k), disp);
                                 }
                             });
                     });
                     if ui.button(lang.tr("Tambah")).clicked() {
                         let keys = highlight_keys();
-                        let key = keys[self.hl_color_idx % keys.len()].0.to_string();
+                        let key = keys[self.hl_form.color_idx % keys.len()].0.to_string();
                         let rule = HighlightRule {
-                            name: if self.hl_name.trim().is_empty() {
-                                self.hl_pattern.trim().to_string()
+                            name: if self.hl_form.name.trim().is_empty() {
+                                self.hl_form.pattern.trim().to_string()
                             } else {
-                                self.hl_name.trim().to_string()
+                                self.hl_form.name.trim().to_string()
                             },
-                            pattern: self.hl_pattern.trim().to_string(),
-                            regex: self.hl_regex,
-                            case_sensitive: self.hl_case,
+                            pattern: self.hl_form.pattern.trim().to_string(),
+                            regex: self.hl_form.regex,
+                            case_sensitive: self.hl_form.case,
                             color: key,
-                            whole_line: self.hl_whole,
+                            whole_line: self.hl_form.whole,
                             enabled: true,
-                            variate: self.hl_variate,
-                            groups_only: self.hl_groups_only && self.hl_regex,
+                            variate: self.hl_form.variate,
+                            groups_only: self.hl_form.groups_only && self.hl_form.regex,
                         };
                         match rule.validate() {
                             Ok(()) => {
@@ -177,8 +177,8 @@ impl AsisLogApp {
                                     self.sets.iter_mut().find(|s| s.name == active)
                                 {
                                     s.rules.push(rule);
-                                    self.hl_name.clear();
-                                    self.hl_pattern.clear();
+                                    self.hl_form.name.clear();
+                                    self.hl_form.pattern.clear();
                                     dirty = true;
                                 } else {
                                     self.global_status = lang.tr(
@@ -190,7 +190,7 @@ impl AsisLogApp {
                         }
                     }
                     if ui.button(lang.tr("Tutup")).clicked() {
-                        self.hl_open = false;
+                        self.hl_form.open = false;
                     }
                 });
             if do_export {

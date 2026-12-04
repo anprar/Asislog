@@ -100,7 +100,7 @@ Engine sengaja bebas UI dan bisa diuji unit (`src/lib.rs`). `Doc` memiliki mmap 
 | Timeline gabung multi-file | Parsial | 20 ribu baris/file |
 | Workspace share (JSON) | Ya | bagus untuk tim |
 | Scratchpad (JWT/Base64/JSON/SQL) | Ya | klogg juga punya scratchpad |
-| Buka arsip (zip/tar/gz/bz2/xz/7z) | Ya | keluasan ≈ klogg; 7z tanpa pilih entri |
+| Buka arsip (zip/tar/gz/bz2/xz/zst/7z) | Ya | keluasan ≈ klogg; 7z tanpa pilih entri |
 | Buka URL / tempel teks | Ya | ≈ klogg |
 | Pintasan dapat dikonfigurasi | Ya | 58 aksi |
 | 9 tema + kontras tinggi | Ya | |

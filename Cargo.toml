@@ -39,6 +39,8 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 bzip2 = "0.6"
 lzma-rs = "0.3"
 sevenz-rust = "0.6"
+# zstd (.zst/.tar.zst): pure-Rust decoder, no libzstd/C compiler needed.
+ruzstd = "0.9"
 ureq = { version = "3", features = ["rustls"] }
 roaring = "0.11.5"
 # PNG only (logo decode check): keep the tree lean, no extra codecs.

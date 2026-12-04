@@ -73,7 +73,14 @@ impl AsisLogApp {
                 egui::pos2(panel.left(), action_rect.top() - qf_h),
                 egui::pos2(panel.right(), action_rect.top()),
             );
-            let hbar_h = if wrap_on { 0.0 } else { 14.0 };
+            // Horizontal lane only when something is actually wider than
+            // the list (measured last frame); short lines = no dead bar.
+            let list_w_est = avail.x.max(200.0) - (16.0 + 4.0 + 28.0 + 6.0);
+            let h_overflow = {
+                let t = &self.tabs[cur_idx];
+                t.h_scroll > 0.0 || t.h_content_w > list_w_est + 1.0
+            };
+            let hbar_h = if wrap_on || !h_overflow { 0.0 } else { 14.0 };
             // Tinggi log = sisa panel di atas baris aksi (dan QuickFind bila
             // terbuka). Bila Lipat mati, sisakan 14px di bawah daftar untuk
             // lajur geser mendatar buatan sendiri (satu-satunya scrollbar
@@ -486,27 +493,44 @@ impl AsisLogApp {
                     0.0,
                     egui::Color32::from_gray(if dark { 26 } else { 235 }),
                 );
-                if let Some(bits) = tab.marker_bits.as_ref() {
-                    let n = bits.len().max(1) as f32;
-                    for (i, b) in bits.iter().enumerate() {
-                        if *b == 0 {
-                            continue;
+                // Density, not presence: hotspots bright, typical faint
+                // (`hot_levels`). Columns: left 3px = ERROR/minute time
+                // histogram (violet), body = ERROR (red), right 5px = WARN
+                // (amber). Search/bookmark ticks are drawn on top.
+                let band = |painter: &egui::Painter, i: usize, n: usize, x0: f32, x1: f32, c: egui::Color32| {
+                    let y0 = rect.top() + (i as f32 / n as f32) * rect.height();
+                    let y1 = rect.top() + ((i + 1) as f32 / n as f32) * rect.height();
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1.max(y0 + 1.0))),
+                        0.0,
+                        c,
+                    );
+                };
+                if let Some(m) = tab.marker_bits.as_ref() {
+                    let el = crate::app::hot_levels(&m.err);
+                    let wl = crate::app::hot_levels(&m.warn);
+                    let n = el.len().max(1);
+                    for (i, l) in wl.iter().enumerate() {
+                        if *l > 0.0 {
+                            band(&painter, i, n, rect.right() - 5.0, rect.right(),
+                                egui::Color32::from_rgba_unmultiplied(225, 170, 40, (255.0 * l) as u8));
                         }
-                        let y0 = rect.top() + (i as f32 / n) * rect.height();
-                        let y1 = rect.top() + ((i + 1) as f32 / n) * rect.height();
-                        let c = if *b & 0x01 != 0 {
-                            egui::Color32::from_rgb(220, 60, 60)
-                        } else {
-                            egui::Color32::from_rgb(220, 170, 40)
-                        };
-                        painter.rect_filled(
-                            egui::Rect::from_min_max(
-                                egui::pos2(rect.left(), y0),
-                                egui::pos2(rect.right(), y1.max(y0 + 1.0)),
-                            ),
-                            0.0,
-                            c,
-                        );
+                    }
+                    for (i, l) in el.iter().enumerate() {
+                        if *l > 0.0 {
+                            band(&painter, i, n, rect.left() + 3.0, rect.right() - 5.0,
+                                egui::Color32::from_rgba_unmultiplied(225, 60, 60, (255.0 * l) as u8));
+                        }
+                    }
+                }
+                if let Some(h) = tab.time_hist.as_ref() {
+                    let lv = crate::app::hot_levels(&h.counts);
+                    let n = lv.len().max(1);
+                    for (i, l) in lv.iter().enumerate() {
+                        if *l > 0.0 {
+                            band(&painter, i, n, rect.left(), rect.left() + 3.0,
+                                egui::Color32::from_rgba_unmultiplied(170, 110, 255, (255.0 * l) as u8));
+                        }
                     }
                 }
                 for (f, c) in &markers {
@@ -519,32 +543,6 @@ impl AsisLogApp {
                         0.0,
                         *c,
                     );
-                }
-                let hist_bins = tab
-                    .time_hist
-                    .as_ref()
-                    .map(|h| h.counts.iter().max().copied().unwrap_or(0))
-                    .unwrap_or(0);
-                if let Some(h) = tab.time_hist.as_ref() {
-                    if hist_bins > 0 && !h.counts.is_empty() {
-                        let n = h.counts.len() as f32;
-                        for (i, c) in h.counts.iter().enumerate() {
-                            if *c == 0 {
-                                continue;
-                            }
-                            let y0 = rect.top() + (i as f32 / n) * rect.height();
-                            let y1 = rect.top() + ((i + 1) as f32 / n) * rect.height();
-                            let a = (40.0 + 160.0 * (*c as f32 / hist_bins as f32)) as u8;
-                            painter.rect_filled(
-                                egui::Rect::from_min_max(
-                                    egui::pos2(rect.left(), y0),
-                                    egui::pos2(rect.right(), y1.max(y0 + 1.0)),
-                                ),
-                                0.0,
-                                egui::Color32::from_rgba_premultiplied(220, 60, 60, a),
-                            );
-                        }
-                    }
                 }
                 // Divider 1px di tepi kiri strip (pemisah daftar vs minimap).
                 painter.rect_filled(
@@ -604,77 +602,33 @@ impl AsisLogApp {
                     }
                 } else {
                     let bits = tab.marker_bits.as_ref();
-                    let eb = bits.map(|b| b.iter().filter(|x| *x & 0x01 != 0).count()).unwrap_or(0);
-                    let wb = bits.map(|b| b.iter().filter(|x| *x & 0x02 != 0).count()).unwrap_or(0);
-                    resp.on_hover_text(lang.f4("Teal: hasil pencarian ({})\nBiru: penanda ({})\nMerah: bucket ERROR ({} dari 512)\nKuning: bucket WARN ({} dari 512)\nArsir merah: kepadatan ERROR/menit\nHijau: hasil aktif - Putih: posisi viewport\nKlik: lompat ke posisi", format_count(tab.doc.hits.len() as u64), format_count(tab.doc.bookmarks.len() as u64), eb, wb));
+                    let eb = bits.map(|b| b.err_buckets()).unwrap_or(0);
+                    let wb = bits.map(|b| b.warn_buckets()).unwrap_or(0);
+                    resp.on_hover_text(lang.f4("Teal: hasil pencarian ({})\nBiru: penanda ({})\nMerah: kepadatan ERROR, makin terang makin padat ({} dari 512 bagian)\nKuning (tepi kanan): kepadatan WARN ({} dari 512 bagian)\nUngu (tepi kiri): ERROR per menit\nHijau: hasil aktif - Putih: posisi viewport\nKlik: lompat ke posisi", format_count(tab.doc.hits.len() as u64), format_count(tab.doc.bookmarks.len() as u64), eb, wb));
                 }
             });
 
-            // 3. Bilah gulir kustom (tertambat kanan + celah tepi, thumb jelas)
+            // 3. Bilah gulir standar (tertambat kanan + celah tepi):
+            //    panah = 1 baris (tahan = ulang), klik trek = 1 halaman ke
+            //    arah pointer, drag thumb relatif, Shift+drag = presisi per
+            //    baris, Shift+klik = lompat, klik kanan = menu.
             ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
-                let track_h = (log_h - 28.0 * self.zoom).max(40.0);
-                let (rect, resp) = ui.allocate_exact_size(
+                let track_h = (log_h - 28.0 * self.zoom).max(60.0);
+                let rect = egui::Rect::from_min_size(
+                    bar_rect.min,
                     egui::vec2(bar_w, track_h),
-                    egui::Sense::click_and_drag(),
                 );
-                let painter = ui.painter_at(rect);
-                painter.rect_filled(
-                    rect,
-                    6.0,
-                    if dark {
-                        egui::Color32::from_gray(38)
-                    } else {
-                        egui::Color32::from_gray(208)
-                    },
+                let out = crate::ui::vscroll::show(
+                    ui, rect, tab.top_row, total_rows, visible, page, dark, lang,
                 );
-                // Bingkai trek tipis agar batas bilah terbaca (tidak menyatu).
-                painter.rect_stroke(
-                    rect,
-                    6.0,
-                    egui::Stroke::new(
-                        1.0_f32,
-                        if dark { egui::Color32::from_gray(70) } else { egui::Color32::from_gray(170) },
-                    ),
-                    egui::StrokeKind::Inside,
-                );
-                let total_f = total_rows.max(1) as f64;
-                let th = ((visible as f64 / total_f) * rect.height() as f64)
-                    .clamp(24.0, rect.height() as f64) as f32;
-                let top_f = if total_rows > 1 {
-                    tab.top_row as f64 / (total_rows - 1) as f64
-                } else {
-                    0.0
-                };
-                let y0 = rect.top() + (top_f as f32) * (rect.height() - th);
-                painter.rect_filled(
-                    egui::Rect::from_min_size(
-                        egui::pos2(rect.left() + 2.0, y0),
-                        egui::vec2(rect.width() - 4.0, th),
-                    ),
-                    4.0,
-                    if dark {
-                        egui::Color32::from_gray(120)
-                    } else {
-                        egui::Color32::from_gray(140)
-                    },
-                );
-                if resp.clicked() || resp.dragged() {
-                    if let Some(p) = resp.interact_pointer_pos() {
-                        let h = rect.height() as f64;
-                        let f = ((p.y - th / 2.0 - rect.top()) as f64
-                            / (h - th as f64).max(1.0))
-                            .clamp(0.0, 1.0);
-                        tab.top_row = ((f * total_rows.saturating_sub(1) as f64) as u64)
-                            .min(total_rows.saturating_sub(1));
-                        // Mendarat di dasar + follow = menempel lagi;
-                        // di tempat lain = lepas (tanpa re-stick pasif).
-                        tab.doc.stick_bottom = tab.doc.follow
-                            && tab.top_row + visible >= total_rows.saturating_sub(2);
-                        if let Some(ln) = tab.row_to_line(tab.top_row) {
-                            tab.selected_line = ln;
-                        }
-                    }
+                if let Some(t) = out.top_row {
+                    tab.top_row = t.min(total_rows.saturating_sub(1));
+                    // Mendarat di dasar + follow = menempel lagi;
+                    // di tempat lain = lepas (tanpa re-stick pasif).
+                    tab.doc.stick_bottom = tab.doc.follow
+                        && tab.top_row + visible >= total_rows.saturating_sub(2);
                 }
+                let resp = out.response;
                 // Tooltip jujur: posisi + sisa baris agar jelas sudah dasar/belum.
                 {
                     let remain = total_rows.saturating_sub(tab.top_row + visible.min(total_rows));
@@ -688,7 +642,11 @@ impl AsisLogApp {
                     } else {
                         lang.f4("Baris {} / {} · {}% — sisa {} baris", format_count(tab.top_row + 1), format_count(total_rows), format!("{:.0}", pct), format_count(remain))
                     };
-                    resp.on_hover_text(tip);
+                    resp.on_hover_text(format!(
+                        "{}\n{}",
+                        tip,
+                        lang.tr("Panah = 1 baris (tahan = ulang) · klik trek = 1 halaman\nDrag thumb = geser · Shift+drag = per baris · Shift+klik = lompat\nKlik kanan = menu gulir")
+                    ));
                 }
                 ui.add_space(4.0);
                 if icon_button(ui, Icon::ChevronDown, lang.tr("Ke akhir file (Ctrl+End) — lompat ke dasar")).clicked() {
@@ -810,7 +768,8 @@ impl AsisLogApp {
             ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
             ui.set_clip_rect(left_rect);
             ui.horizontal(|ui| {
-                ui.label(lang.f1("Baris {}", tab.selected_line));
+                ui.label(lang.f1("Dipilih: baris {}", format_count(tab.selected_line)))
+                    .on_hover_text(lang.tr("Baris terpilih (kursor). Rentang yang terlihat ada di kanan."));
                 // P0-2: ringkasan multi-seleksi (non-kontigu).
                 let ranges = tab.sel_all_ranges();
                 if ranges.len() > 1 || tab.sel_portion.is_some() {
@@ -943,15 +902,28 @@ impl AsisLogApp {
             ui.scope_builder(egui::UiBuilder::new().max_rect(ind_rect), |ui| {
                 ui.set_clip_rect(ind_rect);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if at_end {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(60, 200, 120),
-                            lang.f3("Dasar {}/{} · {}%", format_count(tab.top_row + 1), format_count(total_rows), format!("{:.0}", pos_pct)),
-                        ).on_hover_text(lang.tr("Sudah di dasar file — tidak ada celah tersisa"));
+                    // ONE position indicator (status bar no longer repeats
+                    // it): visible line range / total · percent.
+                    let last_row = (tab.top_row + visible).min(total_rows).saturating_sub(1);
+                    let first_ln = tab.row_to_line(tab.top_row).unwrap_or(1);
+                    let last_ln = tab.row_to_line(last_row).unwrap_or(first_ln);
+                    let approx = if tab.doc.index.complete { "" } else { "~" };
+                    let text = lang.f4(
+                        "Baris {}–{} / {} · {}",
+                        format_count(first_ln),
+                        format_count(last_ln),
+                        format!("{}{}", approx, format_count(total_rows)),
+                        if at_end { "100%".to_string() } else { format!("{:.0}%", pos_pct) },
+                    );
+                    let tip = if at_end {
+                        lang.tr("Sudah di dasar file — tidak ada celah tersisa").to_string()
                     } else {
-                        ui.label(
-                            lang.f4("Sisa {} · {}/{} · {}%", format_count(remain_rows), format_count(tab.top_row + 1), format_count(total_rows), format!("{:.0}", pos_pct)),
-                        ).on_hover_text(lang.tr("Belum di dasar — masih ada baris di bawah. Klik ▼ di bilah kanan untuk ke dasar."));
+                        lang.f1("Sisa {} baris di bawah. Klik ▼ di bilah kanan untuk ke dasar.", format_count(remain_rows))
+                    };
+                    if at_end {
+                        ui.colored_label(egui::Color32::from_rgb(60, 200, 120), text).on_hover_text(tip);
+                    } else {
+                        ui.label(text).on_hover_text(tip);
                     }
                 });
             });
@@ -1626,6 +1598,65 @@ mod tests {
                 std::env::remove_var("APPDATA");
             }
         }
+    }
+
+    impl Harness {
+        fn vbar(&self) -> egui::Rect {
+            self.ctx
+                .data(|d| d.get_temp::<egui::Rect>(crate::ui::vscroll::rect_id()))
+                .expect("scrollbar drawn")
+        }
+
+        /// Press at `p` at time `t`, keep it held for `hold` seconds (frames
+        /// every 16 ms), release. Returns the time after release.
+        fn press_hold(&mut self, t: f64, p: egui::Pos2, hold: f64) -> f64 {
+            let mut t = t;
+            self.frame_at(t, vec![egui::Event::PointerMoved(p)]);
+            t += 0.016;
+            self.frame_at(t, vec![egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }]);
+            let end = t + hold;
+            while t < end {
+                t += 0.016;
+                self.frame_at(t, vec![]);
+            }
+            t += 0.016;
+            self.frame_at(t, vec![egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }]);
+            t + 0.016
+        }
+    }
+
+    #[test]
+    fn headless_scrollbar_arrows_step_lines_and_track_pages() {
+        use crate::ui::vscroll::ARROW_H;
+        let mut h = Harness::open(100_000);
+        let bar = h.vbar();
+        let x = bar.center().x;
+        // Down arrow, quick click: exactly one line.
+        let t = h.press_hold(10.0, egui::pos2(x, bar.bottom() - ARROW_H / 2.0), 0.0);
+        assert_eq!(h.app.tabs[0].top_row, 1, "arrow click = 1 line");
+        // Up arrow: back to 0.
+        let t = h.press_hold(t, egui::pos2(x, bar.top() + ARROW_H / 2.0), 0.0);
+        assert_eq!(h.app.tabs[0].top_row, 0);
+        // Track below the thumb: one page, NOT a proportional jump.
+        let visible = h.app.tabs[0].last_visible;
+        let t = h.press_hold(t, egui::pos2(x, bar.center().y), 0.0);
+        let after = h.app.tabs[0].top_row;
+        assert!(after > 0 && after <= visible, "track click = 1 page, got {after} (page {visible})");
+        // Holding the down arrow repeats (several lines, far from a jump).
+        let before = h.app.tabs[0].top_row;
+        let _ = h.press_hold(t, egui::pos2(x, bar.bottom() - ARROW_H / 2.0), 0.6);
+        let moved = h.app.tabs[0].top_row - before;
+        assert!((3..200).contains(&moved), "held arrow repeats line by line, moved {moved}");
     }
 
     #[test]

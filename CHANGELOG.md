@@ -8,6 +8,65 @@ numbers in BENCHMARK.md.
 
 Performance + responsiveness pass (P0) and a more capable SQL panel.
 
+### Follow-up 5: UI/UX pass — scrollbar, leaner chrome, density strip
+
+Fixed
+
+- Right scrollbar could only LEAP: any click on it mapped straight to a
+  proportional position (on a 337 M-line file one pixel ≈ 1 M lines).
+  It is now a standard desktop scrollbar: ▲/▼ arrows step one line (hold
+  = auto-repeat), a click on the track pages toward the pointer (hold =
+  repeat until the thumb reaches it), the thumb drags relative to where
+  it was grabbed (pressing it never jumps), Shift+drag = fine mode
+  (1 px = 1 line), Shift+click = jump there, right click = scroll menu
+  (here / top / bottom / page up / page down). Headless + unit tests.
+- Strip map was solid red on big files: it stored one "has ERROR" bit per
+  1/512 of the file. It now counts every ERROR/WARN at its byte position
+  and paints density relative to the file's typical level, so hotspots
+  stand out and evenly spread errors show as a faint tint. ERROR (red),
+  WARN (amber, right edge) and ERROR/minute (violet, left edge) no longer
+  share one colour.
+- Filter placeholder "ERROR -DEBUG (Enter=Terapkan)" looked like an active
+  filter and Enter did not actually apply it. Placeholder is now a dim
+  italic "contoh: …" and Enter applies.
+
+Changed
+
+- Chrome is two rows shorter: tabs share the menu row; the Filter moved
+  into the context row (search row first, it is the main action). The
+  empty "Hasil (0)" panel is hidden until there is a query or results.
+- One position indicator: "Baris a–b / total · %" (visible range) in the
+  log footer; the status bar no longer repeats it, and the left label
+  says "Dipilih: baris N" (cursor) so the two numbers are not confused.
+- Active tab no longer shows a "* " prefix (means "unsaved" everywhere).
+- "Sorot / Saring" view toggle renamed "Semua baris / Hanya cocok" (it
+  clashed with the Filter row, "saring" = filter); duplicate "Alat" menu
+  and the "Konteks:/Navigasi:" captions removed from the context row.
+- Horizontal scroll lane only appears when a line is wider than the view.
+- Search progress shows throughput and ETA; disabled "Jadikan filter"
+  explains why; hit navigation uses the 24 px icon buttons.
+- Command palette: go to start/end, all lines / matches only, focus
+  Filter, line scope, time range.
+- `AsisLogApp`: highlight form, bookmark rename dialog, scratchpad, Top-N
+  and update-check state grouped into sub-structs (20 fields fewer).
+- Release: the main Windows/Linux download is no longer UPX-packed (UPX
+  is a classic antivirus heuristic trigger); a `-upx` copy is still
+  published as an optional small download.
+
+### Follow-up 4: zstd archives
+
+Added
+
+- Zstandard archives open like the other compressed formats: `.zst` /
+  `.zstd` (single file) and `.tar.zst` / `.tar.zstd` / `.tzst` (largest
+  text entry picked), plus magic-byte detection (`28 B5 2F FD`) for
+  extensionless or misnamed files. Pure-Rust decoder (`ruzstd`), so the
+  build stays a single portable binary with no C compiler. Streams
+  concatenated frames and skips skippable frames like `zstd -d`, verifies
+  content checksums, and keeps memory bounded by the frame window
+  (128 MB cap, same as `zstd` without `--long`). `.tar.zst` streams
+  straight into the tar flow (no intermediate temp file).
+
 ### Follow-up 3: Ctrl+C and block rendering
 
 Fixed

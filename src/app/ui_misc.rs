@@ -28,20 +28,20 @@ impl AsisLogApp {
     pub(crate) fn render_misc(&mut self, ctx: &egui::Context, cur_idx: usize) {
         let lang = self.lang;
         // ---- dialog ubah label penanda ----
-        if self.rename_open {
+        if self.mark_rename.open {
             let mut do_save = false;
             let mut do_close = false;
             egui::Window::new(lang.tr("Ubah label penanda"))
                 .collapsible(false)
                 .show(ctx, |ui| {
-                    ui.label(lang.f1("Baris {}", format_count(self.rename_line)));
+                    ui.label(lang.f1("Baris {}", format_count(self.mark_rename.line)));
                     ui.label(lang.tr("Label:"));
-                    ui.text_edit_singleline(&mut self.rename_label);
+                    ui.text_edit_singleline(&mut self.mark_rename.label);
                     egui::ComboBox::from_label(lang.tr("Warna"))
-                        .selected_text(self.rename_color.nama_in(lang))
+                        .selected_text(self.mark_rename.color.nama_in(lang))
                         .show_ui(ui, |ui| {
                             for c in BookmarkColor::semua() {
-                                ui.selectable_value(&mut self.rename_color, *c, c.nama_in(lang));
+                                ui.selectable_value(&mut self.mark_rename.color, *c, c.nama_in(lang));
                             }
                         });
                     ui.horizontal(|ui| {
@@ -56,18 +56,18 @@ impl AsisLogApp {
             if do_save {
                 if let Some(t) = self.tabs.get_mut(cur_idx) {
                     if let Some(b) =
-                        t.doc.bookmarks.iter_mut().find(|b| b.line == self.rename_line)
+                        t.doc.bookmarks.iter_mut().find(|b| b.line == self.mark_rename.line)
                     {
-                        b.label = self.rename_label.clone();
-                        b.color = self.rename_color;
+                        b.label = self.mark_rename.label.clone();
+                        b.color = self.mark_rename.color;
                         t.marks_dirty = true;
-                        t.doc.status = lang.f1("Penanda baris {} diperbarui.", self.rename_line);
+                        t.doc.status = lang.f1("Penanda baris {} diperbarui.", self.mark_rename.line);
                     }
                 }
-                self.rename_open = false;
+                self.mark_rename.open = false;
             }
             if do_close {
-                self.rename_open = false;
+                self.mark_rename.open = false;
             }
         }
 
@@ -346,7 +346,7 @@ impl AsisLogApp {
         }
 
         // ---- jendela scratchpad ----
-        if self.scratch_open {
+        if self.scratch.open {
             egui::Window::new(lang.tr("Scratchpad (catatan + transform)"))
                 .collapsible(false)
                 .resizable(true)
@@ -354,59 +354,59 @@ impl AsisLogApp {
                 .show(ctx, |ui| {
                     ui.add_sized(
                         egui::vec2(ui.available_width(), 240.0),
-                        egui::TextEdit::multiline(&mut self.scratch_text)
+                        egui::TextEdit::multiline(&mut self.scratch.text)
                             .font(egui::TextStyle::Monospace)
                             .hint_text(lang.tr("Catatan, token, JSON, JWT, SQL…")),
                     );
-                    if !self.scratch_msg.is_empty() {
-                        ui.colored_label(egui::Color32::RED, lang.tr_status(&self.scratch_msg));
+                    if !self.scratch.msg.is_empty() {
+                        ui.colored_label(egui::Color32::RED, lang.tr_status(&self.scratch.msg));
                     }
-                    let (cc, ww, ll) = crate::engine::scratch::stats(&self.scratch_text);
+                    let (cc, ww, ll) = crate::engine::scratch::stats(&self.scratch.text);
                     ui.label(lang.f3("{} karakter · {} kata · {} baris", cc, ww, ll));
                     ui.horizontal_wrapped(|ui| {
                         if ui.button(lang.tr("JSON rapi")).clicked() {
-                            match crate::engine::scratch::json_pretty(&self.scratch_text) {
+                            match crate::engine::scratch::json_pretty(&self.scratch.text) {
                                 Ok(o) => {
-                                    self.scratch_text = o;
-                                    self.scratch_msg.clear();
+                                    self.scratch.text = o;
+                                    self.scratch.msg.clear();
                                     self.cfg_dirty = true;
                                 }
-                                Err(e) => self.scratch_msg = lang.tr_status(&e),
+                                Err(e) => self.scratch.msg = lang.tr_status(&e),
                             }
                         }
                         if ui.button(lang.tr("Base64 decode")).clicked() {
-                            match crate::engine::scratch::b64_decode(&self.scratch_text) {
+                            match crate::engine::scratch::b64_decode(&self.scratch.text) {
                                 Ok(o) => {
-                                    self.scratch_text = o;
-                                    self.scratch_msg.clear();
+                                    self.scratch.text = o;
+                                    self.scratch.msg.clear();
                                     self.cfg_dirty = true;
                                 }
-                                Err(e) => self.scratch_msg = lang.tr_status(&e),
+                                Err(e) => self.scratch.msg = lang.tr_status(&e),
                             }
                         }
                         if ui.button(lang.tr("JWT decode")).clicked() {
-                            match crate::engine::scratch::jwt_decode(&self.scratch_text) {
+                            match crate::engine::scratch::jwt_decode(&self.scratch.text) {
                                 Ok(o) => {
-                                    self.scratch_text = o;
-                                    self.scratch_msg.clear();
+                                    self.scratch.text = o;
+                                    self.scratch.msg.clear();
                                     self.cfg_dirty = true;
                                 }
-                                Err(e) => self.scratch_msg = lang.tr_status(&e),
+                                Err(e) => self.scratch.msg = lang.tr_status(&e),
                             }
                         }
                         if ui.button(lang.tr("SQL rapi")).clicked() {
-                            self.scratch_text =
-                                crate::engine::scratch::sql_tidy(&self.scratch_text);
-                            self.scratch_msg.clear();
+                            self.scratch.text =
+                                crate::engine::scratch::sql_tidy(&self.scratch.text);
+                            self.scratch.msg.clear();
                             self.cfg_dirty = true;
                         }
                         if ui.button(lang.tr("Bersihkan")).clicked() {
-                            self.scratch_text.clear();
-                            self.scratch_msg.clear();
+                            self.scratch.text.clear();
+                            self.scratch.msg.clear();
                             self.cfg_dirty = true;
                         }
                         if ui.button(lang.tr("Tutup")).clicked() {
-                            self.scratch_open = false;
+                            self.scratch.open = false;
                         }
                     });
                 });
@@ -663,16 +663,16 @@ impl AsisLogApp {
                             ui.heading(lang.tr("Pembaruan & crash"));
                             ui.horizontal(|ui| {
                                 ui.label(lang.tr("URL cek versi (kosong = mati):"));
-                                ui.text_edit_singleline(&mut self.update_url);
+                                ui.text_edit_singleline(&mut self.updates.url);
                             });
                             ui.weak(lang.tr("File teks polos berisi versi terbaru, mis. 0.2.0."));
-                            ui.checkbox(&mut self.update_auto, lang.tr("Cek otomatis saat start"));
+                            ui.checkbox(&mut self.updates.auto, lang.tr("Cek otomatis saat start"));
                             ui.horizontal(|ui| {
                                 if ui.button(lang.tr("Periksa sekarang")).clicked() {
                                     self.check_for_updates();
                                 }
-                                if !self.update_status.is_empty() {
-                                    ui.label(lang.tr_status(&self.update_status.clone()));
+                                if !self.updates.status.is_empty() {
+                                    ui.label(lang.tr_status(&self.updates.status.clone()));
                                 }
                             });
                             ui.separator();

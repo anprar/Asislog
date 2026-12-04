@@ -35,14 +35,14 @@ impl AsisLogApp {
             .any(|id| ctx.memory(|m| m.focused() == Some(egui::Id::new(*id))))
             // Any other focused text field (non-modal panels) also owns keys.
             || ctx.wants_keyboard_input();
-        let dialog = self.hl_open
+        let dialog = self.hl_form.open
             || self.preset_save_open
-            || self.rename_open
+            || self.mark_rename.open
             || self.range_open
             || self.shortcuts_open
             || self.url_open
             || self.paste_open
-            || self.scratch_open
+            || self.scratch.open
             || self.palette_open
             || self.zen_search_open
             || self.options_open
@@ -346,8 +346,8 @@ impl AsisLogApp {
                     self.options_open = false;
                 } else if self.zen_search_open {
                     self.zen_search_open = false;
-                } else if self.top_n_open {
-                    self.top_n_open = false;
+                } else if self.top_n.open {
+                    self.top_n.open = false;
                 } else if self.hex_peek_open {
                     self.hex_peek_open = false;
                 } else if self.hist_panel_open {
@@ -358,18 +358,18 @@ impl AsisLogApp {
                     self.global_error = None;
                 } else if self.shortcuts_open {
                     self.shortcuts_open = false;
-                } else if self.scratch_open {
-                    self.scratch_open = false;
+                } else if self.scratch.open {
+                    self.scratch.open = false;
                 } else if self.paste_open {
                     self.paste_open = false;
                 } else if self.url_open {
                     self.url_open = false;
                 } else if self.range_open {
                     self.range_open = false;
-                } else if self.rename_open {
-                    self.rename_open = false;
-                } else if self.hl_open {
-                    self.hl_open = false;
+                } else if self.mark_rename.open {
+                    self.mark_rename.open = false;
+                } else if self.hl_form.open {
+                    self.hl_form.open = false;
                 } else if self.preset_save_open {
                     self.preset_save_open = false;
                 } else if let Some(t) = self.current_tab_mut() {
@@ -410,10 +410,10 @@ impl AsisLogApp {
             });
             match found {
                 Some((ln, label, color)) => {
-                    self.rename_line = ln;
-                    self.rename_label = label;
-                    self.rename_color = color;
-                    self.rename_open = true;
+                    self.mark_rename.line = ln;
+                    self.mark_rename.label = label;
+                    self.mark_rename.color = color;
+                    self.mark_rename.open = true;
                 }
                 None => {
                     if let Some(t) = self.tabs.get_mut(idx) {

@@ -339,7 +339,7 @@ Ya, hapus	Yes, delete
 Galat	Error
 Baris #{}	Line #{}
 Klik untuk lompat ke baris ini	Click to jump to this line
-Teal: hasil pencarian ({})\nBiru: penanda ({})\nMerah: bucket ERROR ({} dari 512)\nKuning: bucket WARN ({} dari 512)\nArsir merah: kepadatan ERROR/menit\nHijau: hasil aktif - Putih: posisi viewport\nKlik: lompat ke posisi	Teal: search results ({})\nBlue: bookmarks ({})\nRed: ERROR buckets ({} of 512)\nYellow: WARN buckets ({} of 512)\nRed shading: ERROR/min density\nGreen: active result - White: viewport position\nClick: jump to position
+Teal: hasil pencarian ({})\nBiru: penanda ({})\nMerah: kepadatan ERROR, makin terang makin padat ({} dari 512 bagian)\nKuning (tepi kanan): kepadatan WARN ({} dari 512 bagian)\nUngu (tepi kiri): ERROR per menit\nHijau: hasil aktif - Putih: posisi viewport\nKlik: lompat ke posisi	Teal: search results ({})\nBlue: bookmarks ({})\nRed: ERROR density, brighter = denser ({} of 512 parts)\nYellow (right edge): WARN density ({} of 512 parts)\nViolet (left edge): ERROR per minute\nGreen: active result - White: viewport position\nClick: jump to position
 Klik untuk lompat ke baris waktu ini	Click to jump to this time
 Ke akhir file (Ctrl+End)	Go to end of file (Ctrl+End)
 Ke akhir file (Ctrl+End) — lompat ke dasar	Go to end of file (Ctrl+End) — jump to bottom
@@ -750,3 +750,25 @@ Hasil	Results
 Cari cepat (QuickFind)	Quick find
 Simpan Workspace…	Save workspace…
 Buka Workspace…	Open workspace…
+Gulir ke sini	Scroll here
+Paling atas	Top
+Paling bawah	Bottom
+Halaman naik	Page up
+Halaman turun	Page down
+Panah = 1 baris (tahan = ulang) · klik trek = 1 halaman\nDrag thumb = geser · Shift+drag = per baris · Shift+klik = lompat\nKlik kanan = menu gulir	Arrows = 1 line (hold = repeat) · click track = 1 page\nDrag thumb = scroll · Shift+drag = per line · Shift+click = jump\nRight click = scroll menu
+Semua baris	All lines
+Hanya cocok	Matches only
+contoh: ERROR -DEBUG · Enter = terapkan	e.g. ERROR -DEBUG · Enter = apply
+Ketik dulu query di kolom Cari, lalu jadikan filter permanen	Type a query in the Search box first, then turn it into a permanent filter
+aktif · {}/{} baris	active · {}/{} lines
+Dipilih: baris {}	Selected: line {}
+Baris terpilih (kursor). Rentang yang terlihat ada di kanan.	Selected line (cursor). The visible range is shown on the right.
+Baris {}–{} / {} · {}	Lines {}–{} / {} · {}
+Sisa {} baris di bawah. Klik ▼ di bilah kanan untuk ke dasar.	{} more lines below. Click ▼ on the right bar to go to the bottom.
+{}/dtk · sisa ±{}	{}/s · ±{} left
+Ke awal file	Go to start of file
+Ke akhir file	Go to end of file
+Tampilkan semua baris (sorot hasil)	Show all lines (highlight matches)
+Tampilkan hanya baris yang cocok	Show matching lines only
+Fokus kolom Filter	Focus the Filter box
+Cakupan baris…	Line scope…

@@ -31,3 +31,8 @@ gen*.txt
 check*.txt
 clippy*.txt
 err_summary.txt
+
+# Local AI-agent tool folders
+.commandcode/
+.factory/
+.claude/worktrees/

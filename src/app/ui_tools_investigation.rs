@@ -15,12 +15,12 @@ impl AsisLogApp {
     /// Start an exact whole-file Top-N in the background (was a sampled
     /// scan of ~50k lines on the UI thread).
     pub(crate) fn start_top_n(&mut self, cur_idx: usize, kind: TopKind) {
-        if let Some(j) = &self.top_n_job {
+        if let Some(j) = &self.top_n.job {
             j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let Some(tab) = self.tabs.get(cur_idx) else { return };
         let Some(mm) = tab.doc.mmap_arc() else {
-            self.top_n_note = self.lang.tr("File kosong.").to_string();
+            self.top_n.note = self.lang.tr("File kosong.").to_string();
             return;
         };
         let (enc, bom) = (tab.doc.encoding(), tab.doc.bom_len);
@@ -32,27 +32,27 @@ impl AsisLogApp {
                 let _ = tx.send(crate::engine::top_n::top_bytes(&mm, enc, bom, kind, 20, &cancel));
             });
         }
-        self.top_n_results.clear();
-        self.top_n_note = self.lang.tr("Menghitung seluruh file di latar…").to_string();
-        self.top_n_job = Some(TopNJob { rx, cancel, started: std::time::Instant::now() });
+        self.top_n.results.clear();
+        self.top_n.note = self.lang.tr("Menghitung seluruh file di latar…").to_string();
+        self.top_n.job = Some(TopNJob { rx, cancel, started: std::time::Instant::now() });
     }
 
     fn poll_top_n(&mut self, ctx: &egui::Context) {
-        let Some(j) = &self.top_n_job else { return };
+        let Some(j) = &self.top_n.job else { return };
         match j.rx.try_recv() {
             Ok(Some((items, lines))) => {
                 let secs = j.started.elapsed().as_secs_f32();
-                self.top_n_results = items.into_iter().map(|it| (it.label, it.count)).collect();
-                self.top_n_note = self.lang.f2(
+                self.top_n.results = items.into_iter().map(|it| (it.label, it.count)).collect();
+                self.top_n.note = self.lang.f2(
                     "Eksak: {} baris dipindai ({} dtk).",
                     format_count(lines),
                     format!("{:.2}", secs),
                 );
-                self.top_n_job = None;
+                self.top_n.job = None;
             }
             Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.top_n_note = self.lang.tr("Dibatalkan.").to_string();
-                self.top_n_job = None;
+                self.top_n.note = self.lang.tr("Dibatalkan.").to_string();
+                self.top_n.job = None;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
         }
@@ -65,7 +65,7 @@ impl AsisLogApp {
         let mut apply_filter: Option<String> = None;
         let mut start: Option<TopKind> = None;
         self.poll_top_n(ctx);
-        let running = self.top_n_job.is_some();
+        let running = self.top_n.job.is_some();
 
         egui::Window::new(lang.tr("Agregasi Top-N (Error & Sesi)"))
             .default_width(520.0)
@@ -81,7 +81,7 @@ impl AsisLogApp {
                     if running {
                         ui.spinner();
                         if ui.small_button(lang.tr("■ Batal")).clicked() {
-                            if let Some(j) = &self.top_n_job {
+                            if let Some(j) = &self.top_n.job {
                                 j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                             }
                         }
@@ -92,16 +92,16 @@ impl AsisLogApp {
                         }
                     });
                 });
-                if !self.top_n_note.is_empty() {
-                    ui.weak(&self.top_n_note);
+                if !self.top_n.note.is_empty() {
+                    ui.weak(&self.top_n.note);
                 }
                 ui.separator();
 
-                if self.top_n_results.is_empty() {
+                if self.top_n.results.is_empty() {
                     ui.label(lang.tr("Klik tombol di atas untuk menganalisis 10 error atau sesi terbanyak."));
                 } else {
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                        for (i, (label, count)) in self.top_n_results.iter().enumerate() {
+                        for (i, (label, count)) in self.top_n.results.iter().enumerate() {
                             ui.horizontal(|ui| {
                                 ui.strong(format!("#{}. [{}x]", i + 1, format_count(*count as u64)));
                                 if ui.small_button(lang.tr("Saring")).on_hover_text(lang.tr("Jadikan filter pencarian")).clicked() {
@@ -123,8 +123,8 @@ impl AsisLogApp {
             tab.start_search(&mut self.history);
         }
         if close {
-            self.top_n_open = false;
-            if let Some(j) = &self.top_n_job {
+            self.top_n.open = false;
+            if let Some(j) = &self.top_n.job {
                 j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
         }

@@ -121,6 +121,7 @@ impl TabState {
         self.doc.search_in_progress = true;
         self.current_hit = None;
         self.search_scanned = 0;
+        self.search_started = Some(std::time::Instant::now());
         self.search_total = self.doc.size;
         self.search_grand_total = 0;
         self.merge_base = 0;

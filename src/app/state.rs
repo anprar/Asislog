@@ -50,23 +50,17 @@ pub struct AsisLogApp {
     /// True bila config global perlu ditulis (di-flush di luar pinjam tab).
     pub(crate) cfg_dirty: bool,
     // Jendela aturan sorotan + form tambah.
-    pub(crate) hl_open: bool,
-    pub(crate) hl_name: String,
-    pub(crate) hl_set_name: String,
-    pub(crate) hl_pattern: String,
-    pub(crate) hl_regex: bool,
-    pub(crate) hl_case: bool,
-    pub(crate) hl_color_idx: usize,
-    pub(crate) hl_whole: bool,
-    pub(crate) hl_variate: bool,
-    pub(crate) hl_groups_only: bool,
+    /// Highlight-rules window + its add-rule form.
+    pub(crate) hl_form: HighlightForm,
     // Dialog ubah label penanda.
-    pub(crate) rename_open: bool,
-    pub(crate) rename_line: u64,
-    pub(crate) rename_label: String,
-    pub(crate) rename_color: BookmarkColor,
+    /// Bookmark label/colour edit dialog.
+    pub(crate) mark_rename: MarkRename,
     // Dialog rentang waktu.
     pub(crate) range_open: bool,
+    /// One-frame requests from the filter controls in the context row,
+    /// consumed by the search panel (time-range dialog / filter all tabs).
+    pub(crate) filter_open_range: bool,
+    pub(crate) filter_apply_all: bool,
     pub(crate) range_start: String,
     pub(crate) range_end: String,
     pub(crate) range_msg: String,
@@ -90,9 +84,8 @@ pub struct AsisLogApp {
     /// Zoom UI (1.0 normal). Diterapkan ke text style + tinggi baris.
     pub(crate) zoom: f32,
     /// Jendela scratchpad + isi + pesan.
-    pub(crate) scratch_open: bool,
-    pub(crate) scratch_text: String,
-    pub(crate) scratch_msg: String,
+    /// Scratchpad window: text + last tool message.
+    pub(crate) scratch: Scratchpad,
     /// Dialog buka URL + unduhan berjalan.
     pub(crate) url_open: bool,
     pub(crate) url_text: String,
@@ -124,11 +117,9 @@ pub struct AsisLogApp {
     /// Panel histogram ERROR/menit interaktif (C-C4).
     pub(crate) hist_panel_open: bool,
     /// Agregasi Top-N (C-C1).
-    pub(crate) top_n_open: bool,
-    pub(crate) top_n_results: Vec<(String, usize)>,
+    /// Top-N aggregation panel (C-C1) + background exact job.
+    pub(crate) top_n: TopNState,
     /// Background exact Top-N (whole file) + its status note.
-    pub(crate) top_n_job: Option<TopNJob>,
-    pub(crate) top_n_note: String,
     /// Mode Hex Peek file biner (C-C5).
     pub(crate) hex_peek_open: bool,
     /// Panel Analisis: parser + SQL-lite + gabung multi-log.
@@ -163,10 +154,8 @@ pub struct AsisLogApp {
     /// True bila watch native aktif (ditampilkan di Options).
     pub(crate) watch_native: bool,
     /// Update-check: URL + otomatis + hasil terakhir + channel berjalan.
-    pub(crate) update_url: String,
-    pub(crate) update_auto: bool,
-    pub(crate) update_status: String,
-    pub(crate) update_rx: Option<mpsc::Receiver<crate::app::update::UpdateOutcome>>,
+    /// Update check: URL + automatic flag + last result + running channel.
+    pub(crate) updates: UpdateCheck,
     /// Locale eksternal + laporan crash sebelumnya (dialog saat ada).
     pub(crate) locale_file: Option<String>,
     pub(crate) crash_reports: Vec<PathBuf>,
@@ -253,21 +242,27 @@ impl AsisLogApp {
             preset_save_open: false,
             preset_save_name: String::new(),
             cfg_dirty: false,
-            hl_open: false,
-            hl_name: String::new(),
-            hl_set_name: String::new(),
-            hl_pattern: String::new(),
-            hl_regex: false,
-            hl_case: false,
-            hl_color_idx: 0,
-            hl_whole: false,
-            hl_variate: false,
-            hl_groups_only: false,
-            rename_open: false,
-            rename_line: 1,
-            rename_label: String::new(),
-            rename_color: BookmarkColor::Default,
+            hl_form: HighlightForm {
+                open: false,
+                name: String::new(),
+                set_name: String::new(),
+                pattern: String::new(),
+                regex: false,
+                case: false,
+                color_idx: 0,
+                whole: false,
+                variate: false,
+                groups_only: false,
+            },
+            mark_rename: MarkRename {
+                open: false,
+                line: 1,
+                label: String::new(),
+                color: BookmarkColor::Default,
+            },
             range_open: false,
+            filter_open_range: false,
+            filter_apply_all: false,
             range_start: String::new(),
             range_end: String::new(),
             range_msg: String::new(),
@@ -281,9 +276,11 @@ impl AsisLogApp {
             scut_compiled: crate::app::shortcuts::compile_all(&cfg.shortcuts),
             scut_recording: None,
             zoom,
-            scratch_open: false,
-            scratch_text: cfg.scratch.clone(),
-            scratch_msg: String::new(),
+            scratch: Scratchpad {
+                open: false,
+                text: cfg.scratch.clone(),
+                msg: String::new(),
+            },
             url_open: false,
             url_text: String::new(),
             dl_rx: None,
@@ -301,10 +298,12 @@ impl AsisLogApp {
             palette_query: String::new(),
             palette_selected: 0,
             hist_panel_open: false,
-            top_n_open: false,
-            top_n_results: Vec::new(),
-            top_n_job: None,
-            top_n_note: String::new(),
+            top_n: TopNState {
+                open: false,
+                results: Vec::new(),
+                job: None,
+                note: String::new(),
+            },
             hex_peek_open: false,
             analyze_open: false,
             analyze: crate::app::ui_analyze::AnalyzePanel::new_with_tz(
@@ -329,10 +328,12 @@ impl AsisLogApp {
             watch: None,
             watch_rx: None,
             watch_native: false,
-            update_url: cfg.update_url.clone(),
-            update_auto: cfg.update_auto,
-            update_status: String::new(),
-            update_rx: None,
+            updates: UpdateCheck {
+                url: cfg.update_url.clone(),
+                auto: cfg.update_auto,
+                status: String::new(),
+                rx: None,
+            },
             locale_file: cfg.locale_file.clone(),
             crash_reports: Vec::new(),
             about_open: false,
@@ -375,7 +376,7 @@ impl AsisLogApp {
         // Translate a restored Indonesian session status to the active language.
         app.global_status = app.lang.tr_status(&app.global_status.clone());
         // Cek versi otomatis sekali (bila diaktifkan + URL terisi).
-        if app.update_auto && !app.update_url.trim().is_empty() {
+        if app.updates.auto && !app.updates.url.trim().is_empty() {
             app.check_for_updates();
         }
         // Minta maximized sejak awal (pembuat jendela + probe update()
@@ -387,18 +388,18 @@ impl AsisLogApp {
 
     /// Mulai cek versi latar (diabaikan bila sudah berjalan).
     pub(crate) fn check_for_updates(&mut self) {
-        if self.update_rx.is_some() {
-            self.update_status = self.lang.tr("Masih berjalan — tunggu selesai.").to_string();
+        if self.updates.rx.is_some() {
+            self.updates.status = self.lang.tr("Masih berjalan — tunggu selesai.").to_string();
             return;
         }
-        if self.update_url.trim().is_empty() {
+        if self.updates.url.trim().is_empty() {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        self.update_rx = Some(rx);
-        self.update_status = self.lang.tr("Pengecekan versi berjalan…").to_string();
+        self.updates.rx = Some(rx);
+        self.updates.status = self.lang.tr("Pengecekan versi berjalan…").to_string();
         crate::app::update::spawn_update_check(
-            self.update_url.clone(),
+            self.updates.url.clone(),
             env!("CARGO_PKG_VERSION").to_string(),
             tx,
         );
@@ -482,7 +483,7 @@ impl AsisLogApp {
 
     /// Tulis config global. Galat di status; scratch dipotong 64 KB.
     pub(crate) fn save_config(&mut self) {
-        let mut scratch = self.scratch_text.clone();
+        let mut scratch = self.scratch.text.clone();
         if scratch.len() > 65536 {
             scratch.truncate(65536);
         }
@@ -510,8 +511,8 @@ impl AsisLogApp {
               max_hits: self.max_hits,
               search_chunk_mb: self.search_chunk_mb,
               cache_entries: self.cache_entries,
-              update_url: self.update_url.clone(),
-              update_auto: self.update_auto,
+              update_url: self.updates.url.clone(),
+              update_auto: self.updates.auto,
               locale_file: self.locale_file.clone(),
               parsers: self.analyze.parsers.clone(),
               active_parser: self.analyze.active_name.clone(),
@@ -1009,7 +1010,7 @@ impl AsisLogApp {
         let lang = self.lang;
         let f = rfd::FileDialog::new()
             .add_filter("Log", &["log", "txt", "out", "err"])
-            .add_filter(lang.tr("Arsip"), &["zip", "tgz", "gz", "tar", "bz2", "tbz2", "tbz", "xz", "txz", "7z"])
+            .add_filter(lang.tr("Arsip"), &["zip", "tgz", "gz", "tar", "bz2", "tbz2", "tbz", "xz", "txz", "zst", "zstd", "tzst", "7z"])
             .add_filter(lang.tr("Semua"), &["*"])
             .pick_file();
         if let Some(p) = f {
@@ -1191,6 +1192,51 @@ pub(crate) fn resolve_log_path(
         None
     };
     Ok((opened.path, temp, archive, note))
+}
+
+/// Highlight-rules window + its add-rule form.
+pub(crate) struct HighlightForm {
+    pub(crate) open: bool,
+    pub(crate) name: String,
+    pub(crate) set_name: String,
+    pub(crate) pattern: String,
+    pub(crate) regex: bool,
+    pub(crate) case: bool,
+    pub(crate) color_idx: usize,
+    pub(crate) whole: bool,
+    pub(crate) variate: bool,
+    pub(crate) groups_only: bool,
+}
+
+/// Bookmark label/colour edit dialog.
+pub(crate) struct MarkRename {
+    pub(crate) open: bool,
+    pub(crate) line: u64,
+    pub(crate) label: String,
+    pub(crate) color: BookmarkColor,
+}
+
+/// Scratchpad window: text + last tool message.
+pub(crate) struct Scratchpad {
+    pub(crate) open: bool,
+    pub(crate) text: String,
+    pub(crate) msg: String,
+}
+
+/// Top-N aggregation panel (C-C1) + background exact job.
+pub(crate) struct TopNState {
+    pub(crate) open: bool,
+    pub(crate) results: Vec<(String, usize)>,
+    pub(crate) job: Option<TopNJob>,
+    pub(crate) note: String,
+}
+
+/// Update check: URL + automatic flag + last result + running channel.
+pub(crate) struct UpdateCheck {
+    pub(crate) url: String,
+    pub(crate) auto: bool,
+    pub(crate) status: String,
+    pub(crate) rx: Option<mpsc::Receiver<crate::app::update::UpdateOutcome>>,
 }
 
 #[cfg(test)]

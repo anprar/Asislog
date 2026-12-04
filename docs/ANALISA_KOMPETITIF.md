@@ -99,7 +99,7 @@ Engine is intentionally UI-free and unit-testable (`src/lib.rs`). `Doc` owns mma
 | Multi-file merge timeline | Partial | 20k lines/file |
 | Workspace share (JSON) | Yes | good for teams |
 | Scratchpad (JWT/Base64/JSON/SQL) | Yes | klogg also has scratchpad |
-| Archive open (zip/tar/gz/bz2/xz/7z) | Yes | breadth ≈ klogg; 7z no entry pick |
+| Archive open (zip/tar/gz/bz2/xz/zst/7z) | Yes | breadth ≈ klogg; 7z no entry pick |
 | URL open / paste text | Yes | ≈ klogg |
 | Configurable shortcuts | Yes | 58 actions |
 | 9 themes + high contrast | Yes | |
