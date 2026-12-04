@@ -77,8 +77,11 @@ impl AsisLogApp {
             // the list (measured last frame); short lines = no dead bar.
             let list_w_est = avail.x.max(200.0) - (16.0 + 4.0 + 28.0 + 6.0);
             let h_overflow = {
-                let t = &self.tabs[cur_idx];
-                t.h_scroll > 0.0 || t.h_content_w > list_w_est + 1.0
+                let t = &mut self.tabs[cur_idx];
+                if !wrap_on && (t.h_scroll > 0.0 || t.h_content_w > list_w_est + 1.0) {
+                    t.hbar_latched = true;
+                }
+                t.hbar_latched
             };
             let hbar_h = if wrap_on || !h_overflow { 0.0 } else { 14.0 };
             // Tinggi log = sisa panel di atas baris aksi (dan QuickFind bila
@@ -451,8 +454,8 @@ impl AsisLogApp {
                                 (tab.h_scroll + dir * (list_w * 0.9)).clamp(0.0, max_scroll);
                         }
                     }
-                    if resp.dragged() {
-                        if let Some(p) = resp.interact_pointer_pos() {
+                    if resp.dragged()
+                        && let Some(p) = resp.interact_pointer_pos() {
                             let rel = (p.x - rect.left() - pad - thumb_w * 0.5)
                                 .max(0.0)
                                 .min((track_w - thumb_w).max(0.0));
@@ -463,7 +466,6 @@ impl AsisLogApp {
                             };
                             tab.h_scroll = tab.h_scroll.clamp(0.0, max_scroll);
                         }
-                    }
                     resp.on_hover_text(lang.f2("Geser mendatar: {} / {} px", format_count(tab.h_scroll as u64), format_count(content_w as u64)));
                 } else {
                     painter.rect_filled(
@@ -565,8 +567,8 @@ impl AsisLogApp {
                         if dark { egui::Color32::WHITE } else { egui::Color32::BLACK },
                     );
                 }
-                if resp.clicked() {
-                    if let Some(p) = resp.interact_pointer_pos() {
+                if resp.clicked()
+                    && let Some(p) = resp.interact_pointer_pos() {
                         let f = ((p.y - rect.top()) / rect.height()).clamp(0.0, 1.0) as f64;
                         tab.top_row = ((f * total_rows as f64) as u64)
                             .min(total_rows.saturating_sub(1));
@@ -577,7 +579,6 @@ impl AsisLogApp {
                             tab.record_nav(ln);
                         }
                     }
-                }
                 if resp.hovered() {
                     if let Some(pos) = resp.hover_pos() {
                         let f = ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0) as f64;
@@ -697,11 +698,10 @@ impl AsisLogApp {
                         };
                         ui.label(count_text);
                     }
-                    if let Some((msg, at)) = &tab.qf_msg {
-                        if at.elapsed() < Duration::from_secs(3) {
+                    if let Some((msg, at)) = &tab.qf_msg
+                        && at.elapsed() < Duration::from_secs(3) {
                             ui.weak(lang.tr_status(msg));
                         }
-                    }
                     if ui.small_button("×").on_hover_text(lang.tr("Tutup (Esc)")).clicked() {
                         close = true;
                     }
@@ -1064,11 +1064,10 @@ fn resolve_drag_selection(
     }
     let (Some(pos), Some(first), Some(last)) = (pos, rows.first(), rows.last()) else { return };
     // Drag threshold: the press alone must not wipe a click selection.
-    if let Some(o) = ctx.input(|i| i.pointer.press_origin()) {
-        if (pos - o).length() < 3.0 {
+    if let Some(o) = ctx.input(|i| i.pointer.press_origin())
+        && (pos - o).length() < 3.0 {
             return;
         }
-    }
     let col_in = |p: egui::Pos2, text_rect: egui::Rect, disp: &str| -> u32 {
         let fid = viewer::mono_font_id(ctx);
         let line_wrap = wrap_width.map(|_| text_rect.width().max(60.0));
@@ -1396,7 +1395,13 @@ mod tests {
                 ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
             let cfg_dir = tempfile::tempdir().unwrap();
             let old_appdata = std::env::var("APPDATA").ok();
-            std::env::set_var("APPDATA", cfg_dir.path());
+            // SAFETY (all `unsafe` env calls in this harness): env mutation is
+            // test-only and serialized across harness tests by ENV_LOCK.
+            // Rust's own env accessors are serialized by std's internal env
+            // lock (and SetEnvironmentVariableW is thread-safe on Windows);
+            // no FFI code reads these variables concurrently. Edition 2024
+            // marks set_var/remove_var unsafe for exactly that FFI case.
+            unsafe { std::env::set_var("APPDATA", cfg_dir.path()) };
             let log_dir = tempfile::tempdir().unwrap();
             let log = log_dir.path().join("scroll.log");
             {
@@ -1603,9 +1608,9 @@ mod tests {
     impl Drop for Harness {
         fn drop(&mut self) {
             if let Some(v) = self.old_appdata.take() {
-                std::env::set_var("APPDATA", v);
+                unsafe { std::env::set_var("APPDATA", v) };
             } else {
-                std::env::remove_var("APPDATA");
+                unsafe { std::env::remove_var("APPDATA") };
             }
         }
     }
@@ -1692,6 +1697,68 @@ mod tests {
         assert!(!t.doc.search_in_progress, "search must finish without any ui pass");
         // Lines are `id={:05}`: "id=1234" matches id=12340..=12349 only.
         assert_eq!(t.doc.hits.len(), 10);
+    }
+
+    /// Dragging the thumb over a file where long lines are rare (a SQL dump:
+    /// short `go` / comment lines, an occasional huge VALUES line) must keep
+    /// the layout still: the visible row count may not flip while the
+    /// horizontal lane would appear/disappear (that was the stutter with
+    /// wrap off). Prints frame cost for manual profiling (--nocapture).
+    #[test]
+    fn headless_thumb_drag_layout_stays_stable() {
+        for wrap in [false, true] {
+            let mut h = Harness::open_with(20_000, &|i| {
+                if i % 97 == 0 {
+                    format!("VALUES ('{}', {})", i, "x".repeat(3000))
+                } else if i % 3 == 0 {
+                    "go".to_string()
+                } else {
+                    format!("--UPDATE-1011-{:09} short", i)
+                }
+            });
+            h.app.tabs[0].word_wrap = wrap;
+            h.frame_no_input();
+            h.frame_no_input();
+            let bar = h.vbar();
+            let x = bar.center().x;
+            let g = crate::ui::vscroll::geometry(bar, 0, h.app.tabs[0].total_view_rows(), h.app.tabs[0].last_visible);
+            let p0 = g.thumb.center();
+            let mut t = 1000.0;
+            h.frame_at(t, vec![egui::Event::PointerMoved(p0)]);
+            t += 0.016;
+            h.frame_at(t, vec![egui::Event::PointerButton { pos: p0, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
+            let mut vis = std::collections::BTreeMap::new();
+            let mut slow = 0.0f64;
+            let mut tot = 0.0f64;
+            let mut tops = Vec::new();
+            let mut verts = 0usize;
+            for step in 1..=60 {
+                t += 0.016;
+                let y = p0.y + step as f32 * 2.0;
+                let st = std::time::Instant::now();
+                let raw = egui::RawInput {
+                    screen_rect: Some(Harness::screen()),
+                    predicted_dt: 0.016,
+                    time: Some(t),
+                    events: vec![egui::Event::PointerMoved(egui::pos2(x, y))],
+                    ..Default::default()
+                };
+                let mut out = h.ctx.run_ui(raw, |ui| { let c = ui.ctx().clone(); eframe::App::logic(&mut h.app, &c, &mut h.frame); eframe::App::ui(&mut h.app, ui, &mut h.frame) });
+                let prims = h.ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+                out.textures_delta.clear();
+                let nv: usize = prims.iter().map(|p| match &p.primitive { egui::epaint::Primitive::Mesh(m) => m.vertices.len(), _ => 0 }).sum();
+                verts = verts.max(nv);
+                let dt = st.elapsed().as_secs_f64() * 1000.0;
+                tot += dt;
+                slow = slow.max(dt);
+                *vis.entry(h.app.tabs[0].last_visible).or_insert(0) += 1;
+                tops.push(h.app.tabs[0].top_row);
+            }
+            let backwards = tops.windows(2).filter(|w| w[1] < w[0]).count();
+            eprintln!("wrap={wrap}: avg {:.1} ms, max {:.1} ms, max vertices {}, visible-per-frame {:?}, top went backwards {} times", tot / 60.0, slow, verts, vis, backwards);
+            assert_eq!(vis.len(), 1, "wrap={wrap}: visible rows changed while dragging: {vis:?}");
+            assert_eq!(backwards, 0, "wrap={wrap}: thumb drag moved backwards");
+        }
     }
 
     #[test]
@@ -2248,6 +2315,35 @@ mod tests {
     /// (Bug asli: rect diturunkan dari `ui.max_rect()` yang setelah konten
     /// digambar ikut memuai — tombol aksi tergambar di baris log pertama
     /// dan indikator melayang di tengah layar.)
+    /// With search results showing, the results panel must stay compact:
+    /// the log viewport keeps at least 68% of the window (the old fixed
+    /// 180 px panel + two button rows left far less on a laptop screen).
+    #[test]
+    fn headless_results_panel_stays_compact() {
+        let mut h = Harness::open(5000);
+        h.app.tabs[0].search_text = "id=01".to_string();
+        h.app.tabs[0].debounce_at = Some(std::time::Instant::now());
+        for _ in 0..300 {
+            h.frame_no_input();
+            let t = &h.app.tabs[0];
+            if !t.doc.search_in_progress && !t.doc.hits.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!h.app.tabs[0].doc.hits.is_empty(), "search must produce hits");
+        for _ in 0..3 {
+            h.frame_no_input();
+        }
+        let screen_h = Harness::screen().height();
+        let panel_h = vp_layout().panel.height();
+        eprintln!("log viewport {panel_h:.0} px of {screen_h:.0} px window (top {:.0}, bottom {:.0}, row_h {:.1})", vp_layout().panel.top(), vp_layout().panel.bottom(), h.app.row_h());
+        assert!(
+            panel_h >= screen_h * 0.68,
+            "results panel too tall: log viewport only {panel_h:.0} of {screen_h:.0} px"
+        );
+    }
+
     #[test]
     fn headless_bottom_bars_never_overlap_log_list() {
         let mut h = Harness::open_with(300, &|i| {

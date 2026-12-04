@@ -170,10 +170,10 @@ fn follow_append_then_rotate() {
 
 #[test]
 fn search_generation_stale() {
-    let gen = Arc::new(AtomicU64::new(7));
-    assert!(!is_stale(&gen, 7));
-    gen.store(8, Ordering::Relaxed);
-    assert!(is_stale(&gen, 7));
+    let generation = Arc::new(AtomicU64::new(7));
+    assert!(!is_stale(&generation, 7));
+    generation.store(8, Ordering::Relaxed);
+    assert!(is_stale(&generation, 7));
 }
 
 #[test]

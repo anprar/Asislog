@@ -195,8 +195,8 @@ pub fn top_sessions(doc: &Doc, limit: usize) -> Vec<TopItem> {
     while cur <= total_lines {
         if let Some((text, _, _)) = doc.get_line_head(cur, 200) {
             // Find bracketed token e.g. [SESSION-123] or [thread-4]
-            if let Some(start) = text.find('[') {
-                if let Some(end) = text[start..].find(']') {
+            if let Some(start) = text.find('[')
+                && let Some(end) = text[start..].find(']') {
                     let inside = &text[start + 1..start + end];
                     if inside.len() >= 3 && inside.len() <= 40 {
                         let entry = counts.entry(inside.to_string()).or_insert(0);
@@ -206,7 +206,6 @@ pub fn top_sessions(doc: &Doc, limit: usize) -> Vec<TopItem> {
                         }
                     }
                 }
-            }
         }
         cur += step;
     }

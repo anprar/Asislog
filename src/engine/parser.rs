@@ -57,8 +57,8 @@ pub fn expand_shorthand(pattern: &str) -> Result<String, String> {
     let bytes = pattern.as_bytes();
     let mut i = 0;
     while i < pattern.len() {
-        if bytes[i] == b'{' {
-            if let Some(end) = pattern[i..].find('}') {
+        if bytes[i] == b'{'
+            && let Some(end) = pattern[i..].find('}') {
                 let inside = &pattern[i + 1..i + end];
                 // Name = before first ':' (strict); pattern part after ':'
                 // may hold any regex.
@@ -92,7 +92,6 @@ pub fn expand_shorthand(pattern: &str) -> Result<String, String> {
                     continue;
                 }
             }
-        }
         out.push(bytes[i] as char);
         i += 1;
     }

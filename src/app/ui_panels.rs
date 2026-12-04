@@ -127,11 +127,10 @@ impl AsisLogApp {
                                 );
                                 ui.label(lang.tr("memantau tiap 500 ms"));
                                 // Info baris baru yang segar (< 6 detik).
-                                if let Some((note, at)) = &tab.follow_note {
-                                    if at.elapsed() < Duration::from_secs(6) {
+                                if let Some((note, at)) = &tab.follow_note
+                                    && at.elapsed() < Duration::from_secs(6) {
                                         ui.label(lang.tr_status(note));
                                     }
-                                }
                             } else if tab.doc.follow {
                                 ui.label(lang.tr("LIVE dijeda - kembali ke akhir untuk melanjutkan"));
                             } else if !tab.doc.index.complete {
@@ -197,12 +196,19 @@ impl AsisLogApp {
         if idle {
             return;
         }
+        // Sized from the window, not fixed pixels: the old 180 px default
+        // (320 split) with a 460 px cap could cover half of a laptop screen.
+        // Normal: header + 1 action row + ~3 result rows by default (<= 20%
+        // of the window), never more than 40% of the
+        // window; Bagi (split) up to 55%. Still resizable by dragging.
+        let win_h = ctx.content_rect().height().max(300.0);
+        let row = self.row_h();
         let mut panel = egui::Panel::bottom("hasil")
-            .max_size(if split { 600.0 } else { 460.0 });
+            .max_size(if split { win_h * 0.55 } else { win_h * 0.40 });
         if show_body {
             panel = panel
                 .resizable(true)
-                .default_size(if split { 320.0 } else { 180.0 })
+                .default_size(if split { win_h * 0.35 } else { (row * 3.0 + 62.0).min(win_h * 0.20) })
                 .min_size(if split { 120.0 } else { 30.0 });
         } else {
             // Header saja; tinggi ikut zoom agar teks tak terpotong.
@@ -228,13 +234,11 @@ impl AsisLogApp {
                         Some(name) => ui.strong(format!("{} ({})", name, format_count(n as u64))),
                         None => ui.strong(lang.f1("Hasil ({})", format_count(n as u64))),
                     };
-                    if kept_view.is_none() {
-                        if let Some(c) = self.tabs[cur_idx].current_hit {
-                            if n > 0 {
+                    if kept_view.is_none()
+                        && let Some(c) = self.tabs[cur_idx].current_hit
+                            && n > 0 {
                                 ui.label(lang.f2("dipilih #{}/{}", c + 1, n));
                             }
-                        }
-                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .small_button("×")
@@ -283,11 +287,13 @@ impl AsisLogApp {
                 if !show_body {
                     return;
                 }
-                ui.horizontal_wrapped(|ui| {
+                // ONE compact action row (was two wrapped rows above the list).
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     // konteks hasil terpilih
                     if ui.button(lang.tr("Tampilkan ±20 baris")).clicked() {                        let t = &mut self.tabs[cur_idx];
-                        if let Some(c) = t.current_hit {
-                            if let Some(h) = t.doc.hits.get(c) {
+                        if let Some(c) = t.current_hit
+                            && let Some(h) = t.doc.hits.get(c) {
                                 let ln = h.line;
                                 t.selected_line = ln;
                                 // top = ln-20 dalam koordinat view
@@ -295,7 +301,6 @@ impl AsisLogApp {
                                 t.top_row = row.saturating_sub(20);
                                 t.record_nav(ln);
                             }
-                        }
                     }
                     // P1-6: extend-search dari seleksi (klogg parity).
                     if ui
@@ -348,11 +353,10 @@ impl AsisLogApp {
                     if ui.button(lang.tr("Ekspor hasil…")).clicked() {
                         self.tabs[cur_idx].export_open = true;
                     }
-                });
-                // Keep results (paritas klogg): bekukan hasil live menjadi
-                // snapshot bernama; query boleh pindah tanpa kehilangan.
-                // Session-only, maks 5 per tab (lihat MAX_KEPT).
-                ui.horizontal_wrapped(|ui| {
+                    ui.separator();
+                    // Keep results (paritas klogg): bekukan hasil live menjadi
+                    // snapshot bernama; query boleh pindah tanpa kehilangan.
+                    // Session-only, maks 5 per tab (lihat MAX_KEPT).
                     let can_keep = !self.tabs[cur_idx].doc.hits.is_empty()
                         && self.tabs[cur_idx].kept.len() < crate::app::tab::MAX_KEPT
                         && kept_view.is_none();

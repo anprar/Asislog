@@ -125,11 +125,10 @@ fn build_scalar(data: &[u8], encoding: Encoding, bom_len: usize) -> SparseIndex 
                 let _ = b;
             }
             let last_start = byte_offset_of_line_inner(data, &checkpoints, line, encoding, bom_len);
-            if let Some(s) = last_start {
-                if s >= total_bytes && ends_with_newline_wide(data, le) {
+            if let Some(s) = last_start
+                && s >= total_bytes && ends_with_newline_wide(data, le) {
                     line -= 1;
                 }
-            }
         }
     } else {
         for r in memchr::memchr_iter(b'\n', &data[bom_len..]) {

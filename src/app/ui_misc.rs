@@ -54,8 +54,8 @@ impl AsisLogApp {
                     });
                 });
             if do_save {
-                if let Some(t) = self.tabs.get_mut(cur_idx) {
-                    if let Some(b) =
+                if let Some(t) = self.tabs.get_mut(cur_idx)
+                    && let Some(b) =
                         t.doc.bookmarks.iter_mut().find(|b| b.line == self.mark_rename.line)
                     {
                         b.label = self.mark_rename.label.clone();
@@ -63,7 +63,6 @@ impl AsisLogApp {
                         t.marks_dirty = true;
                         t.doc.status = lang.f1("Penanda baris {} diperbarui.", self.mark_rename.line);
                     }
-                }
                 self.mark_rename.open = false;
             }
             if do_close {
@@ -147,13 +146,12 @@ impl AsisLogApp {
                 ctx.copy_text(all);
                 self.global_status = lang.tr("Crash disalin.").to_string();
             }
-            if do_folder {
-                if let Some(p) = self.crash_reports.first().cloned() {
+            if do_folder
+                && let Some(p) = self.crash_reports.first().cloned() {
                     let mut st = String::new();
                     show_in_explorer(&p, &mut st, lang);
                     self.global_status = st;
                 }
-            }
             if do_delete {
                 for p in &self.crash_reports {
                     let _ = std::fs::remove_file(p);
@@ -679,8 +677,8 @@ impl AsisLogApp {
                             ui.heading(lang.tr("Locale eksternal (JSON):"));
                             ui.horizontal(|ui| {
                                 ui.label(lang.f1("Locale eksternal: {} override.", crate::i18n::locale_override_count()));
-                                if ui.button(lang.tr("Muat file…")).clicked() {
-                                    if let Some(p) = rfd::FileDialog::new()
+                                if ui.button(lang.tr("Muat file…")).clicked()
+                                    && let Some(p) = rfd::FileDialog::new()
                                         .add_filter("JSON", &["json"])
                                         .pick_file()
                                     {
@@ -696,7 +694,6 @@ impl AsisLogApp {
                                             }
                                         }
                                     }
-                                }
                                 if ui.button(lang.tr("Reset")).clicked() {
                                     crate::i18n::clear_locale_overrides();
                                     self.locale_file = None;

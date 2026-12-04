@@ -441,20 +441,18 @@ impl CompiledRule {
                 for caps in re.captures_iter(text) {
                     let mut any = false;
                     for i in 1..caps.len() {
-                        if let Some(m) = caps.get(i) {
-                            if m.end() > m.start() {
+                        if let Some(m) = caps.get(i)
+                            && m.end() > m.start() {
                                 out.push((m.start(), m.end()));
                                 any = true;
                             }
-                        }
                     }
                     if !any {
                         // No captured group matched: fall back to group 0.
-                        if let Some(m) = caps.get(0) {
-                            if m.end() > m.start() {
+                        if let Some(m) = caps.get(0)
+                            && m.end() > m.start() {
                                 out.push((m.start(), m.end()));
                             }
-                        }
                     }
                 }
                 return out;
@@ -716,15 +714,14 @@ pub fn render_log_line(
     all.sort_by_key(|a| (a.0, a.2));
     let mut kept: Vec<(usize, usize, u32, egui::Color32)> = Vec::new();
     for (s, e, p, c) in all {
-        if let Some(last) = kept.last() {
-            if s < last.1 {
+        if let Some(last) = kept.last()
+            && s < last.1 {
                 if p > last.2 {
                     kept.pop();
                 } else {
                     continue;
                 }
             }
-        }
         kept.push((s, e, p, c));
     }
 
@@ -860,15 +857,14 @@ pub fn render_log_line_syntax(
     all.sort_by_key(|a| (a.0, a.2));
     let mut kept: Vec<(usize, usize, u32, egui::Color32)> = Vec::new();
     for (s, e, p, c) in all {
-        if let Some(last) = kept.last() {
-            if s < last.1 {
+        if let Some(last) = kept.last()
+            && s < last.1 {
                 if p > last.2 {
                     kept.pop();
                 } else {
                     continue;
                 }
             }
-        }
         kept.push((s, e, p, c));
     }
 

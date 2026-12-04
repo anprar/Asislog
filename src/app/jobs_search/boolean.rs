@@ -17,14 +17,14 @@ pub(crate) fn spawn_bool_search(
 ) {
     std::thread::spawn(move || {
         use std::io::BufRead;
-        let SearchJobParams { path, gen, gen_shared, tx, cancel } = params;
+        let SearchJobParams { path, generation, gen_shared, tx, cancel } = params;
         let wide = encoding.is_wide();
         let le = encoding == Encoding::Utf16Le;
         let file = match std::fs::File::open(&path) {
             Ok(f) => f,
             Err(e) => {
                 let _ = tx.send(SearchBatchMsg {
-                    gen,
+                    generation,
                     batch: Vec::new(),
                     done: true,
                     truncated: false,
@@ -140,7 +140,7 @@ pub(crate) fn spawn_bool_search(
             }
         }
         loop {
-            if job_stale(&gen_shared, gen, &cancel) {
+            if job_stale(&gen_shared, generation, &cancel) {
                 return;
             }
             buf.clear();
@@ -195,12 +195,11 @@ pub(crate) fn spawn_bool_search(
                 bytes = &bytes[..bytes.len() - 1];
             }
             // Cakupan baris: lewati decode/match di luar interval.
-            if let Some((lo, hi)) = scope_lines {
-                if line_no < lo || line_no > hi {
+            if let Some((lo, hi)) = scope_lines
+                && (line_no < lo || line_no > hi) {
                     line_no += 1;
                     continue;
                 }
-            }
             // Prefilter hierarchy per plan: union rejects first when present
             // (cheap, zero-alloc), required Finder second; exact path last.
             // UnionThenRequired keeps both sound: union only runs under the
@@ -210,17 +209,16 @@ pub(crate) fn spawn_bool_search(
             let text;
             let text_ref: &str = if use_union || use_required {
                 text = crate::engine::decode::decode_bytes(bytes, encoding);
-                if use_union {
-                    if let Some(ac) = prefilter.as_ref() {
+                if use_union
+                    && let Some(ac) = prefilter.as_ref() {
                         // Byte prefilter: lines without any positive term cannot match.
                         if !ac.is_match(text.as_bytes()) {
                             line_no += 1;
                             continue;
                         }
                     }
-                }
-                if use_required {
-                    if let Some(f) = required_finder.as_ref() {
+                if use_required
+                    && let Some(f) = required_finder.as_ref() {
                         let hit = if case_sensitive {
                             f.find(text.as_bytes()).is_some()
                         } else {
@@ -234,7 +232,6 @@ pub(crate) fn spawn_bool_search(
                             continue;
                         }
                     }
-                }
                 &text
             } else {
                 text = crate::engine::decode::decode_bytes(bytes, encoding);
@@ -255,7 +252,7 @@ pub(crate) fn spawn_bool_search(
                     if pending.len() >= search::SEARCH_BATCH {
                         let b = std::mem::take(&mut pending);
                         let _ = tx.send(SearchBatchMsg {
-                            gen,
+                            generation,
                             batch: b,
                             done: false,
                             truncated: false,
@@ -272,7 +269,7 @@ pub(crate) fn spawn_bool_search(
             // Count-only tail: exact total continues, progress stays alive.
             if truncated && line_no.is_multiple_of(16384) {
                 let _ = tx.send(SearchBatchMsg {
-                    gen,
+                    generation,
                     batch: Vec::new(),
                     done: false,
                     truncated: false,
@@ -284,11 +281,11 @@ pub(crate) fn spawn_bool_search(
             }
             line_no += 1;
         }
-        if job_stale(&gen_shared, gen, &cancel) {
+        if job_stale(&gen_shared, generation, &cancel) {
             return;
         }
         let _ = tx.send(SearchBatchMsg {
-            gen,
+            generation,
             batch: std::mem::take(&mut pending),
             done: true,
             truncated,

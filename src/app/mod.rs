@@ -44,7 +44,7 @@ pub(crate) enum IndexUpdate {
 
 #[derive(Clone, Debug)]
 pub(crate) struct SearchBatchMsg {
-    gen: u64,
+    generation: u64,
     batch: Vec<Hit>,
     done: bool,
     truncated: bool,

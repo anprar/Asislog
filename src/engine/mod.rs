@@ -168,11 +168,10 @@ impl DecodedCache {
         if text.len() > CACHE_ENTRY_MAX {
             return;
         }
-        if self.map.len() >= self.cap {
-            if let Some(old) = self.order.pop_front() {
+        if self.map.len() >= self.cap
+            && let Some(old) = self.order.pop_front() {
                 self.map.remove(&old);
             }
-        }
         self.order.push_back(line);
         self.map.insert(line, text);
     }
@@ -1220,15 +1219,14 @@ impl Doc {
     pub fn try_load_sidecar(&mut self) {
         let wide = self.encoding().is_wide();
         for sc in [self.sidecar_path(), self.legacy_sidecar_path()] {
-            if let Some(idx) = index::load_sidecar_enc(&sc, self.size, self.mtime, wide) {
-                if idx.checkpoints.first().map(|c| c.1) == Some(self.bom_len as u64)
-                    || idx.checkpoints.is_empty()
+            if let Some(idx) = index::load_sidecar_enc(&sc, self.size, self.mtime, wide)
+                && (idx.checkpoints.first().map(|c| c.1) == Some(self.bom_len as u64)
+                    || idx.checkpoints.is_empty())
                 {
                     self.index = idx;
                     self.status = String::from("Indeks sisi dimuat.");
                     return;
                 }
-            }
         }
     }
 

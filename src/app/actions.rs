@@ -120,11 +120,10 @@ impl AsisLogApp {
         if self.scut_pressed(ctx, "split", has_tab, typing, dialog_open) {
             self.split_view = !self.split_view;
             self.cfg_dirty = true;
-            if self.split_view {
-                if let Some(t) = self.tabs.get_mut(self.current) {
+            if self.split_view
+                && let Some(t) = self.tabs.get_mut(self.current) {
                     t.results_collapsed = false;
                 }
-            }
         }
         // Hitung SEMUA flag tab-action di sini (sebelum pinjam tab mutabel):
         // scut_pressed meminjam &self dan tak boleh berjalan berdampingan
@@ -394,11 +393,10 @@ impl AsisLogApp {
             Self::save_marks(idx, &mut self.tabs);
         }
         // Ctrl+Shift+B: buka/tutup panel penanda
-        if go_marks_panel {
-            if let Some(t) = self.tabs.get_mut(self.current) {
+        if go_marks_panel
+            && let Some(t) = self.tabs.get_mut(self.current) {
                 t.show_bookmarks = !t.show_bookmarks;
             }
-        }
         // F2: ubah label penanda di baris aktif
         if go_rename {
             let idx = self.current;
@@ -468,9 +466,9 @@ impl AsisLogApp {
             }
         }
         // n / N: hasil berikut/sebelum tanpa panel (arah via Shift, warisan).
-        if go_vi {
-            if let Some(t) = self.tabs.get_mut(self.current) {
-                if !t.doc.hits.is_empty() {
+        if go_vi
+            && let Some(t) = self.tabs.get_mut(self.current)
+                && !t.doc.hits.is_empty() {
                     let n = t.doc.hits.len();
                     let c = t.current_hit.unwrap_or(0);
                     if shift {
@@ -483,8 +481,6 @@ impl AsisLogApp {
                         t.jump_to_hit((c + 1).min(n - 1));
                     }
                 }
-            }
-        }
     }
 
     pub(crate) fn goto_execute(&mut self, tab_idx: usize) {
@@ -571,11 +567,10 @@ pub(crate) fn goto_substring_linear(tab: &mut TabState, needle: &str) -> Result<
         if start.elapsed() > Duration::from_secs(3) {
             return Err(String::from("Pencarian kehabisan waktu."));
         }
-        if let Some(s) = tab.doc.get_line_text(ln) {
-            if s.contains(needle) {
+        if let Some(s) = tab.doc.get_line_text(ln)
+            && s.contains(needle) {
                 return Ok(ln);
             }
-        }
     }
     Err(String::from("Tidak ditemukan."))
 }

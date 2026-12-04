@@ -77,11 +77,10 @@ impl PagedFile {
         // Only full pages are cached: the last (growing) page re-reads.
         if got as u64 == PAGE {
             let mut c = self.cache.lock().unwrap_or_else(|p| p.into_inner());
-            if c.0.len() >= MAX_PAGES {
-                if let Some(old) = c.1.pop_front() {
+            if c.0.len() >= MAX_PAGES
+                && let Some(old) = c.1.pop_front() {
                     c.0.remove(&old);
                 }
-            }
             c.0.insert(idx, page.clone());
             c.1.push_back(idx);
         }

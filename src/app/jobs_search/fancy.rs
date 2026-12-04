@@ -18,7 +18,7 @@ pub(crate) fn spawn_fancy_search(
 ) {
     std::thread::spawn(move || {
         use std::io::BufRead;
-        let SearchJobParams { path, gen, gen_shared, tx, cancel } = params;
+        let SearchJobParams { path, generation, gen_shared, tx, cancel } = params;
         let mut fb = fancy_regex::RegexBuilder::new(&query);
         fb.case_insensitive(!case_sensitive);
         // Explicit default: pathological lines error instead of hanging.
@@ -27,7 +27,7 @@ pub(crate) fn spawn_fancy_search(
             Ok(r) => r,
             Err(e) => {
                 let _ = tx.send(SearchBatchMsg {
-                    gen,
+                    generation,
                     batch: Vec::new(),
                     done: true,
                     truncated: false,
@@ -43,7 +43,7 @@ pub(crate) fn spawn_fancy_search(
             Ok(f) => f,
             Err(e) => {
                 let _ = tx.send(SearchBatchMsg {
-                    gen,
+                    generation,
                     batch: Vec::new(),
                     done: true,
                     truncated: false,
@@ -83,7 +83,7 @@ pub(crate) fn spawn_fancy_search(
             }
         }
         loop {
-            if job_stale(&gen_shared, gen, &cancel) {
+            if job_stale(&gen_shared, generation, &cancel) {
                 return;
             }
             buf.clear();
@@ -92,7 +92,7 @@ pub(crate) fn spawn_fancy_search(
                 Ok(n) => n,
                 Err(e) => {
                     let _ = tx.send(SearchBatchMsg {
-                        gen,
+                        generation,
                         batch: Vec::new(),
                         done: true,
                         truncated,
@@ -176,7 +176,7 @@ pub(crate) fn spawn_fancy_search(
                     if pending.len() >= search::SEARCH_BATCH {
                         let b = std::mem::take(&mut pending);
                         let _ = tx.send(SearchBatchMsg {
-                            gen,
+                            generation,
                             batch: b,
                             done: false,
                             truncated: false,
@@ -193,7 +193,7 @@ pub(crate) fn spawn_fancy_search(
             // Count-only tail: exact total continues, progress stays alive.
             if truncated && line_no.is_multiple_of(16384) {
                 let _ = tx.send(SearchBatchMsg {
-                    gen,
+                    generation,
                     batch: Vec::new(),
                     done: false,
                     truncated: false,
@@ -205,11 +205,11 @@ pub(crate) fn spawn_fancy_search(
             }
             line_no += 1;
         }
-        if job_stale(&gen_shared, gen, &cancel) {
+        if job_stale(&gen_shared, generation, &cancel) {
             return;
         }
         let _ = tx.send(SearchBatchMsg {
-            gen,
+            generation,
             batch: std::mem::take(&mut pending),
             done: true,
             truncated,

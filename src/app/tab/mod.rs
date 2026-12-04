@@ -264,6 +264,12 @@ pub(crate) struct TabState {
     pub(crate) h_scroll: f32,
     /// Lebar konten log terukur frame lalu (px) untuk underpinning lajur geser.
     pub(crate) h_content_w: f32,
+    /// Horizontal lane latched on once any line overflowed in this tab.
+    /// Showing/hiding it per frame changed the list height by 14 px as long
+    /// lines scrolled in and out: visible rows flipped 28<->29, the thumb
+    /// resized mid-drag (stutter), and a long line at the bottom edge could
+    /// toggle it every frame.
+    pub(crate) hbar_latched: bool,
     // ---- P0-2: text selection ----
     /// Seleksi baris (anchor, aktif) — 1-based; None = tanpa seleksi.
     pub(crate) sel_anchor: Option<u64>,
@@ -412,6 +418,7 @@ impl TabState {
             wrap_rows_cache: HashMap::new(),
             h_scroll: 0.0,
             h_content_w: 0.0,
+            hbar_latched: false,
             sel_anchor: None,
             sel_active: None,
             sel_portion: None,
@@ -464,9 +471,9 @@ impl TabState {
                         }
                     }
                 }
-            } else if let Some(r) = CompiledRule::compile(&q, self.regex_on, cs, "yellow", false, false, false) {
+            } else { if let Some(r) = CompiledRule::compile(&q, self.regex_on, cs, "yellow", false, false, false) {
                 rules.push(r);
-            }
+            }}
             self.match_hl = Some((key, rules));
         }
         let mut out: Vec<(usize, usize)> = Vec::new();

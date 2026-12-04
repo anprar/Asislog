@@ -80,14 +80,13 @@ impl AsisLogApp {
                         if ui.button(lang.tr("Impor set…")).clicked() {
                             do_import = true;
                         }
-                        if ui.button(lang.tr("Hapus set")).clicked() {
-                            if let Some(n) = self.active_set.clone() {
+                        if ui.button(lang.tr("Hapus set")).clicked()
+                            && let Some(n) = self.active_set.clone() {
                                 self.sets.retain(|s| s.name != n);
                                 self.active_set =
                                     self.sets.first().map(|s| s.name.clone());
                                 dirty = true;
                             }
-                        }
                     });
                     ui.separator();
                     // Aturan milik set aktif.
@@ -193,9 +192,9 @@ impl AsisLogApp {
                         self.hl_form.open = false;
                     }
                 });
-            if do_export {
-                if let Some(n) = self.active_set.clone() {
-                    if let Some(s) = self.sets.iter().find(|s| s.name == n) {
+            if do_export
+                && let Some(n) = self.active_set.clone()
+                    && let Some(s) = self.sets.iter().find(|s| s.name == n) {
                         let fname = format!("{}-highlight.json", sanitize_name(&n));
                         if let Some(p) = rfd::FileDialog::new()
                             .set_file_name(fname)
@@ -217,10 +216,8 @@ impl AsisLogApp {
                             }
                         }
                     }
-                }
-            }
-            if do_import {
-                if let Some(p) = rfd::FileDialog::new()
+            if do_import
+                && let Some(p) = rfd::FileDialog::new()
                     .add_filter("JSON", &["json"])
                     .pick_file()
                 {
@@ -278,7 +275,6 @@ impl AsisLogApp {
                         Err(e) => self.global_status = lang.f1("Gagal membaca: {}", e),
                     }
                 }
-            }
             if dirty {
                 self.hl_dirty = true;
                 self.save_config();

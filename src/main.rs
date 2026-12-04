@@ -6,7 +6,7 @@
 
 #[cfg(windows)]
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn AttachConsole(dwProcessId: u32) -> i32;
     fn GetStdHandle(nStdHandle: u32) -> isize;
     fn SetStdHandle(nStdHandle: u32, hHandle: isize) -> i32;
@@ -91,9 +91,9 @@ fn single_instance_or_forward(
     let mut lock = std::env::temp_dir();
     lock.push("asislog-instance.lock");
     // Instance lain hidup? Coba connect ke port di lock file.
-    if let Ok(text) = std::fs::read_to_string(&lock) {
-        if let Ok(port) = text.trim().parse::<u16>() {
-            if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+    if let Ok(text) = std::fs::read_to_string(&lock)
+        && let Ok(port) = text.trim().parse::<u16>()
+            && let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
                 // Kirim file path (UTF-8, newline-separated), lalu selesai.
                 let mut payload = String::new();
                 for f in files {
@@ -108,8 +108,6 @@ fn single_instance_or_forward(
                 let _ = stream.read(&mut ack);
                 return None; // instance utama sudah ada
             }
-        }
-    }
     // Kita instance utama: bind port, tulis lock. Stale lock dari proses
     // mati: bind gagal -> coba hapus lock dan lanjut multi-instance
     // daripada deadlock (fallback aman, tak pernah panic).

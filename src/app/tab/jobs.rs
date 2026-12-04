@@ -105,8 +105,8 @@ impl TabState {
             },
         );
         self.doc.search_gen += 1;
-        let gen = self.doc.search_gen;
-        self.gen_shared.store(gen, Ordering::Relaxed);
+        let generation = self.doc.search_gen;
+        self.gen_shared.store(generation, Ordering::Relaxed);
         self.search_cancel.store(true, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
         self.search_cancel = cancel.clone();
@@ -170,7 +170,7 @@ impl TabState {
                 Ok(ast) => spawn_bool_search(
                     SearchJobParams {
                         path: self.doc.path.clone(),
-                        gen,
+                        generation,
                         gen_shared: self.gen_shared.clone(),
                         tx,
                         cancel,
@@ -192,7 +192,7 @@ impl TabState {
         spawn_search(
             SearchJobParams {
                 path: self.doc.path.clone(),
-                gen,
+                generation,
                 gen_shared: self.gen_shared.clone(),
                 tx,
                 cancel,
@@ -242,8 +242,8 @@ impl TabState {
         // Fresh generation (page 1 is done; no stragglers), same merge
         // mechanics as a fresh search — results APPEND to stored hits.
         self.doc.search_gen += 1;
-        let gen = self.doc.search_gen;
-        self.gen_shared.store(gen, Ordering::Relaxed);
+        let generation = self.doc.search_gen;
+        self.gen_shared.store(generation, Ordering::Relaxed);
         self.search_cancel.store(true, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
         self.search_cancel = cancel.clone();
@@ -279,7 +279,7 @@ impl TabState {
                 Ok(ast) => spawn_bool_search(
                     SearchJobParams {
                         path: self.doc.path.clone(),
-                        gen,
+                        generation,
                         gen_shared: self.gen_shared.clone(),
                         tx,
                         cancel,
@@ -302,7 +302,7 @@ impl TabState {
         spawn_search(
             SearchJobParams {
                 path: self.doc.path.clone(),
-                gen,
+                generation,
                 gen_shared: self.gen_shared.clone(),
                 tx,
                 cancel,
@@ -418,11 +418,11 @@ impl TabState {
         self.search_rx = Some(rx);
         self.search_merge_quiet = true;
         self.doc.search_in_progress = true;
-        let gen = self.doc.search_gen; // gen sama: batch bergabung
+        let generation = self.doc.search_gen; // gen sama: batch bergabung
         let cancel = self.search_cancel.clone();
         let params = SearchJobParams {
             path: self.doc.path.clone(),
-            gen,
+            generation,
             gen_shared: self.gen_shared.clone(),
             tx,
             cancel,
@@ -601,7 +601,7 @@ impl TabState {
             let mut any = false;
             while let Ok(m) = rx.try_recv() {
                 any = true;
-                if m.gen != self.doc.search_gen {
+                if m.generation != self.doc.search_gen {
                     continue; // hasil lama, buang
                 }
                 if let Some(e) = m.error {
@@ -681,8 +681,8 @@ impl TabState {
         }
         // Filter result (exact counts: the worker streams into a roaring
         // bitmap with no match cap, so nothing here is truncated).
-        if let Some(rx) = &self.filter_rx {
-            if let Ok(map) = rx.try_recv() {
+        if let Some(rx) = &self.filter_rx
+            && let Ok(map) = rx.try_recv() {
                 if self.filter_append {
                     // Gabungan ekor: filter_map lama tetap terurut, ekor
                     // bernomor lebih besar -> extend + posisi dipertahankan.
@@ -706,7 +706,6 @@ impl TabState {
                 }
                 self.filter_rx = None;
             }
-        }
         // Export latar: progres + selesai/gagal.
         if let Some(rx) = &self.export_rx {
             while let Ok(m) = rx.try_recv() {

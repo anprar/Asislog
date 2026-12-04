@@ -342,14 +342,12 @@ impl<R: std::io::Read> ZstdReader<R> {
     fn check_frame(&self) -> std::io::Result<()> {
         if let (Some(want), Some(got)) =
             (self.dec.get_checksum_from_data(), self.dec.get_calculated_checksum())
-        {
-            if want != got {
+            && want != got {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "checksum mismatch",
                 ));
             }
-        }
         Ok(())
     }
 }

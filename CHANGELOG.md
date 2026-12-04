@@ -8,6 +8,31 @@ numbers in BENCHMARK.md.
 
 Performance + responsiveness pass (P0) and a more capable SQL panel.
 
+### Follow-up 8: drag stutter, compact results, Rust 2024
+
+Fixed
+
+- Thumb drag stuttered with word wrap OFF (smooth with wrap on): the
+  horizontal lane appeared/disappeared as long lines scrolled in and out
+  (Follow-up 5 auto-hide), so the list height changed by 14 px, visible
+  rows flipped 28<->29 and the thumb resized mid-drag; a long line at the
+  bottom edge could toggle it every frame. The lane now latches on once a
+  line overflows in that tab. Regression test fails on the old code.
+- Results panel covered too much of the screen: fixed 180 px default
+  (320 in Bagi) with a 460 px cap and two rows of buttons. Now one action
+  row, ~3 result rows by default (<= 20% of the window), capped at 40%
+  (55% in Bagi), still resizable. Regression test.
+
+Changed
+
+- Rust edition 2021 -> 2024 (`cargo fix --edition`): `gen` is a keyword
+  now (field renamed `generation`), let-chains replace nested `if`s,
+  env mutation in tests is `unsafe` (documented SAFETY). The 6 tail-
+  expression drop-order changes were reviewed (regex builders, mmap
+  results, layout responses: no locks or side effects).
+- GitHub Actions: checkout v7, upload-artifact v7, download-artifact v8,
+  action-gh-release v3 (Node 24 runtime).
+
 ### Follow-up 7: platform migration — every dependency current & maintained
 
 Changed

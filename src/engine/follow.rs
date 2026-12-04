@@ -130,11 +130,10 @@ pub fn check_follow_full(
     if same_head {
         return FollowEvent::Appended(cur.size);
     }
-    if let (Some(old), Some(new)) = (prev_head, cur.head.as_deref()) {
-        if head_is_grown_prefix(old, new, prev_size) {
+    if let (Some(old), Some(new)) = (prev_head, cur.head.as_deref())
+        && head_is_grown_prefix(old, new, prev_size) {
             return FollowEvent::Appended(cur.size);
         }
-    }
     FollowEvent::TruncatedOrRotated
 }
 

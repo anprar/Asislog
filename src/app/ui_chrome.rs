@@ -80,12 +80,11 @@ impl AsisLogApp {
                 t.marks_dirty = false;
             }
             // debounce pencarian 150 ms
-            if let Some(at) = t.debounce_at {
-                if Instant::now() >= at {
+            if let Some(at) = t.debounce_at
+                && Instant::now() >= at {
                     t.start_search(history);
                     session_touched = true;
                 }
-            }
             // Posisi gulir berubah -> sesi perlu disimpan ulang (debounce).
             if t.top_row != t.saved_top {
                 t.saved_top = t.top_row;
@@ -503,11 +502,10 @@ impl AsisLogApp {
                     {
                         self.split_view = !self.split_view;
                         self.cfg_dirty = true;
-                        if self.split_view {
-                            if let Some(t) = self.tabs.get_mut(self.current) {
+                        if self.split_view
+                            && let Some(t) = self.tabs.get_mut(self.current) {
                                 t.results_collapsed = false;
                             }
-                        }
                     }
                     if ui.button(lang.tr("Palet")).on_hover_text("Command Palette (Ctrl+Shift+P)").clicked() {
                         self.palette_open = true;
@@ -604,14 +602,12 @@ impl AsisLogApp {
                                 if lab.drag_started() {
                                     self.tab_drag = Some(i);
                                 }
-                                if lab.hovered() {
-                                    if let Some(src) = self.tab_drag {
-                                        if src != i && ctx.input(|inp| inp.pointer.button_down(egui::PointerButton::Primary)) {
+                                if lab.hovered()
+                                    && let Some(src) = self.tab_drag
+                                        && src != i && ctx.input(|inp| inp.pointer.button_down(egui::PointerButton::Primary)) {
                                             move_tab = Some((src, i as isize - src as isize));
                                             self.tab_drag = Some(i);
                                         }
-                                    }
-                                }
                                 // Menu konteks tab (klik kanan).
                                 let lang2 = self.lang;
                                 lab.context_menu(|ui| {

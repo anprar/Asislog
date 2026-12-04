@@ -511,14 +511,13 @@ fn tok_ini(line: &str, out: &mut Vec<(usize, usize, TokKind)>, taken: &mut Vec<(
         claim(line, out, taken, 0, line.len(), TokKind::Comment);
         return;
     }
-    if trimmed.starts_with('[') {
-        if let Some(rel) = trimmed.find(']') {
+    if trimmed.starts_with('[')
+        && let Some(rel) = trimmed.find(']') {
             let start = line.len() - trimmed.len();
             let end = (start + rel + 1).min(line.len());
             claim(line, out, taken, start, end, TokKind::Tag);
             return;
         }
-    }
     if let Some(sep) = ini_key_len(trimmed) {
         let off = line.len() - trimmed.len();
         let name_end = off + sep - 1;

@@ -65,11 +65,10 @@ pub(crate) fn spawn_indexer(
                 closed.store(true, Ordering::Relaxed);
             }
         };
-        if let Some(idx) = index::build_streaming(&m, encoding, bom_len, &stop, &mut on_progress) {
-            if !cancel.load(Ordering::Relaxed) {
+        if let Some(idx) = index::build_streaming(&m, encoding, bom_len, &stop, &mut on_progress)
+            && !cancel.load(Ordering::Relaxed) {
                 let _ = tx.send(IndexUpdate::Done(idx));
             }
-        }
     });
 }
 
@@ -398,11 +397,10 @@ pub(crate) fn time_hist_pass(path: &PathBuf, cancel: &Arc<AtomicBool>) -> Option
         }
         if err_fs.iter().any(|f| f.find(&buf).is_some()) {
             let text = String::from_utf8_lossy(&buf);
-            if let Some(ts) = Doc::parse_timestamp_prefix(text.trim_start()) {
-                if samples.len() < 200_000 {
+            if let Some(ts) = Doc::parse_timestamp_prefix(text.trim_start())
+                && samples.len() < 200_000 {
                     samples.push((ts / 60, line_no));
                 }
-            }
         }
         line_no += 1;
     }

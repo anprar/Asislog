@@ -29,7 +29,7 @@ fn run_worker_full(
     spawn_search(
         SearchJobParams {
             path,
-            gen: 1,
+            generation: 1,
             gen_shared: Arc::new(AtomicU64::new(1)),
             tx,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -272,7 +272,7 @@ fn run_bool_file(path: &std::path::Path, query: &str, case_sensitive: bool) -> V
     spawn_bool_search(
         SearchJobParams {
             path: path.to_path_buf(),
-            gen: 1,
+            generation: 1,
             gen_shared: Arc::new(AtomicU64::new(1)),
             tx,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -479,7 +479,7 @@ fn run_worker_enc(
     spawn_search(
         SearchJobParams {
             path,
-            gen: 1,
+            generation: 1,
             gen_shared: Arc::new(AtomicU64::new(1)),
             tx,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -539,7 +539,7 @@ fn worker_utf16_regex_and_boolean() {
     spawn_bool_search(
         SearchJobParams {
             path,
-            gen: 1,
+            generation: 1,
             gen_shared: Arc::new(AtomicU64::new(1)),
             tx,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -575,7 +575,7 @@ fn worker_streaming_progress_before_done() {
     spawn_search(
         SearchJobParams {
             path,
-            gen: 1,
+            generation: 1,
             gen_shared: Arc::new(AtomicU64::new(1)),
             tx,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -620,7 +620,7 @@ fn worker_literal_insensitive_full_unicode() {
         spawn_search(
             SearchJobParams {
                 path: path.clone(),
-                gen: 1,
+                generation: 1,
                 gen_shared: Arc::new(AtomicU64::new(1)),
                 tx,
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -662,7 +662,7 @@ fn worker_bool_insensitive_unicode_no_false_negative() {
     spawn_bool_search(
         SearchJobParams {
             path,
-            gen: 1,
+            generation: 1,
             gen_shared: Arc::new(AtomicU64::new(1)),
             tx,
             cancel: Arc::new(AtomicBool::new(false)),

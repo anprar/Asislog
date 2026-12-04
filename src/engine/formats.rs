@@ -336,17 +336,15 @@ pub fn line_ts_ms(line: &str) -> Option<i64> {
         }
     }
     for f in FORMATS.iter() {
-        if let Some(c) = f.re.captures(line) {
-            if let Some(t) = c.name("ts").and_then(|m| parse_ts(m.as_str(), f.ts)) {
+        if let Some(c) = f.re.captures(line)
+            && let Some(t) = c.name("ts").and_then(|m| parse_ts(m.as_str(), f.ts)) {
                 return Some(t);
             }
-        }
     }
-    if let Some(kv) = parse_logfmt(line) {
-        if let Some((_, v)) = kv.iter().find(|(k, _)| matches!(k.as_str(), "time" | "ts" | "timestamp" | "t")) {
+    if let Some(kv) = parse_logfmt(line)
+        && let Some((_, v)) = kv.iter().find(|(k, _)| matches!(k.as_str(), "time" | "ts" | "timestamp" | "t")) {
             return parse_ts(v, TsKind::Iso);
         }
-    }
     None
 }
 

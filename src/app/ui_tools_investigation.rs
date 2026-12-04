@@ -80,11 +80,10 @@ impl AsisLogApp {
                     }
                     if running {
                         ui.spinner();
-                        if ui.small_button(lang.tr("■ Batal")).clicked() {
-                            if let Some(j) = &self.top_n.job {
+                        if ui.small_button(lang.tr("■ Batal")).clicked()
+                            && let Some(j) = &self.top_n.job {
                                 j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                             }
-                        }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("×").clicked() {

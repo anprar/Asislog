@@ -95,11 +95,10 @@ pub fn looks_monotonic(data: &[u8], enc: Encoding, bom: usize) -> bool {
         let p = bom + ((len - bom) as u64 * k / 32) as usize;
         let s = snap(data, p.min(len.saturating_sub(1)), enc, bom);
         if let Some((_, t)) = next_stamp(data, s, len, enc) {
-            if let Some(q) = prev {
-                if t < q {
+            if let Some(q) = prev
+                && t < q {
                     return false;
                 }
-            }
             prev = Some(t);
             seen += 1;
         }
@@ -134,11 +133,10 @@ pub fn find_at_or_after(data: &[u8], enc: Encoding, bom: usize, target: i64, can
         let mut s = lo;
         while s < len {
             let (e, next) = line_bounds(data, s, enc);
-            if let Some(t) = line_ts(&data[s..e], enc) {
-                if t >= target {
+            if let Some(t) = line_ts(&data[s..e], enc)
+                && t >= target {
                     return Some(s);
                 }
-            }
             if next <= s {
                 break;
             }
@@ -177,11 +175,10 @@ fn linear_parallel(data: &[u8], enc: Encoding, bom: usize, target: i64, cancel: 
                     return None;
                 }
                 let (le, next) = line_bounds(data, s, enc);
-                if let Some(t) = line_ts(&data[s..le], enc) {
-                    if t >= target {
+                if let Some(t) = line_ts(&data[s..le], enc)
+                    && t >= target {
                         return Some(s);
                     }
-                }
                 if next <= s {
                     break;
                 }

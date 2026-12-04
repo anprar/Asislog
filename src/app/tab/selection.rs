@@ -136,12 +136,11 @@ impl TabState {
         // Gabung tumpang-tindih / bersebelahan.
         let mut out: Vec<(u64, u64)> = Vec::with_capacity(v.len());
         for (lo, hi) in v {
-            if let Some(last) = out.last_mut() {
-                if lo <= last.1.saturating_add(1) {
+            if let Some(last) = out.last_mut()
+                && lo <= last.1.saturating_add(1) {
                     last.1 = last.1.max(hi);
                     continue;
                 }
-            }
             out.push((lo, hi));
         }
         out
@@ -154,11 +153,10 @@ impl TabState {
 
     /// Baris terpilih (seleksi berisi baris)?
     pub(crate) fn sel_contains(&self, line: u64) -> bool {
-        if let Some((lo, hi)) = self.sel_range() {
-            if line >= lo && line <= hi {
+        if let Some((lo, hi)) = self.sel_range()
+            && line >= lo && line <= hi {
                 return true;
             }
-        }
         self.sel_extra.iter().any(|(lo, hi)| line >= *lo && line <= *hi)
     }
 
@@ -234,8 +232,8 @@ impl TabState {
         self.sel_portion = None;
         self.sel_cols = None;
         // Bila baris ada di primer -> keluarkan dari primer ke ekstra.
-        if let Some((lo, hi)) = self.sel_range() {
-            if line >= lo && line <= hi {
+        if let Some((lo, hi)) = self.sel_range()
+            && line >= lo && line <= hi {
                 self.sel_extra.clear();
                 if lo < line {
                     self.sel_extra.push((lo, line - 1));
@@ -248,7 +246,6 @@ impl TabState {
                 self.selected_line = line;
                 return false;
             }
-        }
         // Bila ada di ekstra -> keluarkan (belah bila perlu).
         if let Some(idx) = self.sel_extra.iter().position(|(lo, hi)| line >= *lo && line <= *hi) {
             let (lo, hi) = self.sel_extra.remove(idx);
@@ -317,8 +314,7 @@ impl TabState {
         // Editor-style multi-line drag: partial first/last line.
         if let (Some((ca, cb)), Some(a), Some(b), true) =
             (self.sel_cols, self.sel_anchor, self.sel_active, self.sel_extra.is_empty())
-        {
-            if a != b {
+            && a != b {
                 let ((lo, lo_c), (hi, hi_c)) = if a < b { ((a, ca), (b, cb)) } else { ((b, cb), (a, ca)) };
                 if hi - lo > 5_000_000 {
                     return Err(String::from("Pilihan melebihi 16 MB."));
@@ -343,7 +339,6 @@ impl TabState {
                 }
                 return Ok(out);
             }
-        }
         let ranges = self.sel_all_ranges();
         if ranges.is_empty() {
             // Fallback: baris aktif.

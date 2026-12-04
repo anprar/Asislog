@@ -577,6 +577,11 @@ mod tests {
     #[test]
     fn system_locale_detection() {
         // No other test reads locale env; still save/restore defensively.
+        // SAFETY (all `unsafe` env calls in this test): env mutation is
+        // test-only. Rust's own env accessors are serialized by std's
+        // internal env lock (and SetEnvironmentVariableW is thread-safe on
+        // Windows); no FFI code reads these variables concurrently. Edition
+        // 2024 marks set_var/remove_var unsafe for exactly that FFI case.
         let keys = ["ASISLOG_LANG", "LANGUAGE", "LC_ALL", "LANG", "LC_MESSAGES"];
         let saved: Vec<(String, Option<String>)> = keys
             .iter()
@@ -584,31 +589,31 @@ mod tests {
             .collect();
         let clear = || {
             for k in keys {
-                std::env::remove_var(k);
+                unsafe { std::env::remove_var(k) };
             }
         };
         clear();
         // Nothing set → historical Indonesian default.
         assert_eq!(Lang::detect_system_lang(), Lang::Id);
-        std::env::set_var("LANG", "en_US.UTF-8");
+        unsafe { std::env::set_var("LANG", "en_US.UTF-8") };
         assert_eq!(Lang::detect_system_lang(), Lang::En);
-        std::env::set_var("LANG", "id_ID.UTF-8");
+        unsafe { std::env::set_var("LANG", "id_ID.UTF-8") };
         assert_eq!(Lang::detect_system_lang(), Lang::Id);
         // LANGUAGE priority list: first known wins; C skipped.
-        std::env::set_var("LANGUAGE", "C:en");
-        std::env::remove_var("LANG");
+        unsafe { std::env::set_var("LANGUAGE", "C:en") };
+        unsafe { std::env::remove_var("LANG") };
         assert_eq!(Lang::detect_system_lang(), Lang::En);
         // Unknown locale → English (not an untranslated default).
-        std::env::set_var("LANG", "de_DE.UTF-8");
-        std::env::remove_var("LANGUAGE");
+        unsafe { std::env::set_var("LANG", "de_DE.UTF-8") };
+        unsafe { std::env::remove_var("LANGUAGE") };
         assert_eq!(Lang::detect_system_lang(), Lang::En);
         // Explicit override beats everything.
-        std::env::set_var("ASISLOG_LANG", "id");
+        unsafe { std::env::set_var("ASISLOG_LANG", "id") };
         assert_eq!(Lang::detect_system_lang(), Lang::Id);
         clear();
         for (k, v) in saved {
             if let Some(v) = v {
-                std::env::set_var(k, v);
+                unsafe { std::env::set_var(k, v) };
             }
         }
     }

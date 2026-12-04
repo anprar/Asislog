@@ -28,15 +28,15 @@ use rayon::prelude::*;
 /// Shared plumbing for background search workers (keeps spawn_* signatures small).
 pub(crate) struct SearchJobParams {
     pub path: PathBuf,
-    pub gen: u64,
+    pub generation: u64,
     pub gen_shared: Arc<AtomicU64>,
     pub tx: mpsc::Sender<SearchBatchMsg>,
     pub cancel: Arc<AtomicBool>,
 }
 
 /// True when the job must abort: superseded query (gen) or tab closed (cancel).
-fn job_stale(gen_shared: &Arc<AtomicU64>, gen: u64, cancel: &Arc<AtomicBool>) -> bool {
-    cancel.load(Ordering::Relaxed) || gen_shared.load(Ordering::Relaxed) != gen
+fn job_stale(gen_shared: &Arc<AtomicU64>, generation: u64, cancel: &Arc<AtomicBool>) -> bool {
+    cancel.load(Ordering::Relaxed) || gen_shared.load(Ordering::Relaxed) != generation
 }
 
 

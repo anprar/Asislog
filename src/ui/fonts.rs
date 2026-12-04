@@ -57,15 +57,14 @@ fn mono_candidates(choice: &str) -> Vec<std::path::PathBuf> {
         for f in files {
             out.push(windir.join("Fonts").join(f));
         }
-        if choice == "JetBrains Mono" {
-            if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        if choice == "JetBrains Mono"
+            && let Some(local) = std::env::var_os("LOCALAPPDATA") {
                 out.push(
                     std::path::PathBuf::from(local)
                         .join("Microsoft\\Windows\\Fonts")
                         .join("JetBrainsMono-Regular.ttf"),
                 );
             }
-        }
     }
     #[cfg(target_os = "linux")]
     {
@@ -113,11 +112,10 @@ fn mono_candidates(choice: &str) -> Vec<std::path::PathBuf> {
 
 fn load_first(paths: &[std::path::PathBuf]) -> Option<Vec<u8>> {
     for p in paths {
-        if let Ok(b) = std::fs::read(p) {
-            if !b.is_empty() {
+        if let Ok(b) = std::fs::read(p)
+            && !b.is_empty() {
                 return Some(b);
             }
-        }
     }
     None
 }
@@ -127,8 +125,8 @@ fn load_first(paths: &[std::path::PathBuf]) -> Option<Vec<u8>> {
 /// embedded fonts (never errors, never panics — headless-testable).
 pub fn install_fonts(ctx: &egui::Context, ui_system: bool, mono_choice: &str) {
     let mut fonts = egui::FontDefinitions::default();
-    if ui_system {
-        if let Some(bytes) = load_first(&system_ui_candidates()) {
+    if ui_system
+        && let Some(bytes) = load_first(&system_ui_candidates()) {
             fonts.font_data.insert(
                 "system-ui".to_owned(),
                 egui::FontData::from_owned(bytes).into(),
@@ -137,7 +135,6 @@ pub fn install_fonts(ctx: &egui::Context, ui_system: bool, mono_choice: &str) {
                 fam.insert(0, "system-ui".to_owned());
             }
         }
-    }
     if let Some(bytes) = load_first(&mono_candidates(mono_choice)) {
         fonts.font_data.insert(
             "mono-choice".to_owned(),

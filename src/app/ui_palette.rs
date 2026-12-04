@@ -224,11 +224,10 @@ impl AsisLogApp {
             "toggle_split" => {
                 self.split_view = !self.split_view;
                 self.cfg_dirty = true;
-                if self.split_view {
-                    if let Some(t) = self.current_tab_mut() {
+                if self.split_view
+                    && let Some(t) = self.current_tab_mut() {
                         t.results_collapsed = false;
                     }
-                }
             }
             "open_scratch" => self.scratch.open = true,
             "open_highlights" => self.hl_form.open = true,

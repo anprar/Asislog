@@ -441,8 +441,8 @@ impl AsisLogApp {
         for a in acts {
             match a {
                 PanelAct::Csv => {
-                    if let Some(res) = self.analyze.sql_result.clone() {
-                        if let Some(p) = rfd::FileDialog::new()
+                    if let Some(res) = self.analyze.sql_result.clone()
+                        && let Some(p) = rfd::FileDialog::new()
                             .set_file_name("asislog-hasil.csv")
                             .save_file()
                         {
@@ -454,11 +454,10 @@ impl AsisLogApp {
                                 Err(e) => self.analyze.sql_msg = lang.tr_status(&e),
                             }
                         }
-                    }
                 }
                 PanelAct::Merge => {
-                    if let Some(tl) = self.analyze.timeline.clone() {
-                        if let Some(p) = rfd::FileDialog::new().set_file_name("asislog-gabung.txt").save_file() {
+                    if let Some(tl) = self.analyze.timeline.clone()
+                        && let Some(p) = rfd::FileDialog::new().set_file_name("asislog-gabung.txt").save_file() {
                             // Background, streaming (one pass per file).
                             let inputs = self.timeline_inputs();
                             let (tx, rx) = std::sync::mpsc::channel();
@@ -473,7 +472,6 @@ impl AsisLogApp {
                             self.analyze.merge_export_job = Some(rx);
                             self.analyze.merge_msg = lang.tr("Mengekspor gabungan di latar…").to_string();
                         }
-                    }
                 }
             }
         }
@@ -539,13 +537,12 @@ impl AsisLogApp {
                 Some(i) => lang.f1("Tabel kolom {} (urut/saring per kolom, klik baris = lompat)", crate::engine::formats::FORMATS[i].name),
                 None => lang.tr("Format log tidak dikenali (log4j, Tomcat, Apache/Nginx, syslog)").to_string(),
             };
-            if ui.add_enabled(fields.is_some(), egui::Button::new(lang.tr("Tabel kolom seluruh file"))).on_hover_text(tip).clicked() {
-                if let Some(f) = fields {
+            if ui.add_enabled(fields.is_some(), egui::Button::new(lang.tr("Tabel kolom seluruh file"))).on_hover_text(tip).clicked()
+                && let Some(f) = fields {
                     app.analyze.sql_text = format!("SELECT {}\nLIMIT 1000000", f.join(", "));
                     app.analyze.tab = 1;
                     Self::run_sql(app, cur_idx);
                 }
-            }
         });
         // Reference time zone for merge / jump / SQL timestamps.
         ui.horizontal(|ui| {
@@ -814,11 +811,10 @@ impl AsisLogApp {
         let mut run = ctrl_enter && !running;
         ui.horizontal(|ui| {
             if running {
-                if ui.button(lang.tr("■ Batal")).clicked() {
-                    if let Some(j) = &app.analyze.sql_job {
+                if ui.button(lang.tr("■ Batal")).clicked()
+                    && let Some(j) = &app.analyze.sql_job {
                         j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
-                }
             } else if ui
                 .button(egui::RichText::new(lang.tr("▶ Jalankan")).strong())
                 .on_hover_text(lang.tr("Jalankan di tab aktif (Ctrl+Enter) — seluruh file, paralel"))
@@ -834,12 +830,10 @@ impl AsisLogApp {
                 .add_enabled(has_res, egui::Button::new(lang.tr("Salin tabel")))
                 .on_hover_text(lang.tr("Salin hasil (TSV) — tempel ke Excel/Sheets"))
                 .clicked()
-            {
-                if let Some(res) = &app.analyze.sql_result {
+                && let Some(res) = &app.analyze.sql_result {
                     ui.ctx().copy_text(squery::to_tsv(&res.cols, &res.rows));
                     app.analyze.sql_msg = lang.f1("{} baris disalin ke papan klip.", res.rows.len());
                 }
-            }
         });
         if run {
             Self::run_sql(app, cur_idx);
@@ -983,12 +977,11 @@ impl AsisLogApp {
                                 ui.ctx().copy_text(r.join("\t"));
                                 ui.close();
                             }
-                            if let Some(lc) = line_col {
-                                if ui.button(lang.tr("Lompat ke baris")).clicked() {
+                            if let Some(lc) = line_col
+                                && ui.button(lang.tr("Lompat ke baris")).clicked() {
                                     jump = r.get(lc).and_then(|s| s.parse().ok());
                                     ui.close();
                                 }
-                            }
                         });
                     }
                     ui.end_row();
@@ -1135,11 +1128,10 @@ impl AsisLogApp {
             }
             if running {
                 ui.spinner();
-                if ui.small_button(lang.tr("■ Batal")).clicked() {
-                    if let Some(c) = &app.analyze.merge_cancel {
+                if ui.small_button(lang.tr("■ Batal")).clicked()
+                    && let Some(c) = &app.analyze.merge_cancel {
                         c.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
-                }
             }
             if ui
                 .add_enabled(app.analyze.timeline.is_some() && !running, egui::Button::new(lang.tr("Ekspor gabungan")))
@@ -1252,11 +1244,10 @@ impl AsisLogApp {
                     )
                 })
                 .inner;
-            if resp.clicked() {
-                if let Some(i) = tab_idx {
+            if resp.clicked()
+                && let Some(i) = tab_idx {
                     nav = Some((i, line));
                 }
-            }
             resp.on_hover_text(lang.tr("Klik: lompat ke baris ini di tab-nya"));
         }
         if let Some((i, line)) = nav {
@@ -1361,12 +1352,11 @@ impl AsisLogApp {
         let mut out = Vec::new();
         for (i, p) in self.analyze.tl_paths.iter().enumerate() {
             let name = self.analyze.tl_names.get(i).cloned().unwrap_or_default();
-            if let Some(t) = self.tabs.iter().find(|t| &t.doc.path == p) {
-                if let Some(m) = t.doc.mmap_arc() {
+            if let Some(t) = self.tabs.iter().find(|t| &t.doc.path == p)
+                && let Some(m) = t.doc.mmap_arc() {
                     out.push((Some(m), t.doc.encoding(), t.doc.bom_len, name));
                     continue;
                 }
-            }
             match crate::engine::mmap::open_mmap(p) {
                 Ok(m) => {
                     let (enc, bom) = crate::engine::decode::detect_encoding(&m[..m.len().min(64 * 1024)]);

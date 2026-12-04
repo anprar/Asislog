@@ -28,11 +28,10 @@ pub fn watch_matches(open: &Path, event: &Path) -> bool {
         return true;
     }
     // Canonical compare (best effort; files may vanish mid-rotation).
-    if let (Ok(a), Ok(b)) = (open.canonicalize(), event.canonicalize()) {
-        if a == b {
+    if let (Ok(a), Ok(b)) = (open.canonicalize(), event.canonicalize())
+        && a == b {
             return true;
         }
-    }
     // Fallback: same parent dir + same file name.
     match (open.parent(), open.file_name(), event.parent(), event.file_name()) {
         (Some(ap), Some(an), Some(bp), Some(bn)) => an == bn && ap == bp,

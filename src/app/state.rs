@@ -762,21 +762,19 @@ impl AsisLogApp {
                     if !note.is_empty() {
                         doc.status = note;
                     }
-                    if let Some(key) = st.encoding.as_deref() {
-                        if let Some(enc) = Encoding::from_key(key) {
+                    if let Some(key) = st.encoding.as_deref()
+                        && let Some(enc) = Encoding::from_key(key) {
                             doc.set_encoding_override(Some(enc));
                         }
-                    }
                     let mut tab = TabState::new(doc);
                     tab.word_wrap = self.word_wrap_default;
                     tab.temp_path = temp;
                     tab.archive_src = archive;
                     tab.alias = st.alias.clone().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-                    if let Some(skey) = st.syntax.as_deref() {
-                        if let Some(sel) = crate::engine::langdet::LangSel::from_key(skey) {
+                    if let Some(skey) = st.syntax.as_deref()
+                        && let Some(sel) = crate::engine::langdet::LangSel::from_key(skey) {
                             tab.doc.lang_sel = sel;
                         }
-                    }
                     tab.search_text = st.search_text;
                     tab.regex_on = st.regex_on;
                     tab.case_sensitive = st.case_sensitive;

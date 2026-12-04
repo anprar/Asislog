@@ -146,8 +146,8 @@ impl Query {
     /// aggregates (friendly auto-grouping instead of an error).
     fn group_keys(&self) -> Vec<String> {
         let mut keys: Vec<String> = self.group_by.iter().map(|k| k.to_ascii_lowercase()).collect();
-        if !self.aggs().is_empty() {
-            if let Select::Items(items) = &self.select {
+        if !self.aggs().is_empty()
+            && let Select::Items(items) = &self.select {
                 for i in items {
                     if let SelItem::Field { name, .. } = i {
                         let n = name.to_ascii_lowercase();
@@ -157,7 +157,6 @@ impl Query {
                     }
                 }
             }
-        }
         keys
     }
 }
@@ -705,11 +704,10 @@ fn cmp_values(a: &str, b: &str) -> std::cmp::Ordering {
     if let (Some(x), Some(y)) = (
         crate::engine::Doc::parse_timestamp_prefix(a.trim()),
         crate::engine::Doc::parse_timestamp_prefix(b.trim()),
-    ) {
-        if x != y {
+    )
+        && x != y {
             return x.cmp(&y);
         }
-    }
     a.to_lowercase().cmp(&b.to_lowercase())
 }
 
@@ -754,8 +752,8 @@ pub fn eval_expr(e: &Expr, row: &Row) -> bool {
         }
         Expr::Empty { field, neg } => row.cell(field).trim().is_empty() != *neg,
         Expr::Cmp { field, op, value } => {
-            if field.eq_ignore_ascii_case("line") {
-                if let Ok(n) = value.trim().parse::<f64>() {
+            if field.eq_ignore_ascii_case("line")
+                && let Ok(n) = value.trim().parse::<f64>() {
                     let ln = row.line as f64;
                     return match op {
                         CmpOp::Eq => ln == n,
@@ -767,7 +765,6 @@ pub fn eval_expr(e: &Expr, row: &Row) -> bool {
                         CmpOp::Contains | CmpOp::NotContains => cmp_text(&row.line.to_string(), value, op),
                     };
                 }
-            }
             cmp_text(&row.cell(field), value, op)
         }
     }

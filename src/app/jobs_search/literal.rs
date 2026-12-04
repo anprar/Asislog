@@ -204,10 +204,10 @@ pub(crate) fn spawn_search(
     bom_len: usize,
 ) {    std::thread::spawn(move || {
         use std::io::Read;
-        let SearchJobParams { path, gen, gen_shared, tx, cancel } = params;
+        let SearchJobParams { path, generation, gen_shared, tx, cancel } = params;
         if query.trim().is_empty() {
             let _ = tx.send(SearchBatchMsg {
-                gen,
+                generation,
                 batch: Vec::new(),
                 done: true,
                 truncated: false,
@@ -225,14 +225,14 @@ pub(crate) fn spawn_search(
         if regex_on {
             match crate::engine::search::compile_regex_auto(&query, case_sensitive) {
                 Ok(crate::engine::search::CompiledRegex::Fancy(_)) => {
-                    let params = SearchJobParams { path, gen, gen_shared, tx, cancel };
+                    let params = SearchJobParams { path, generation, gen_shared, tx, cancel };
                     spawn_fancy_search(params, query, case_sensitive, scope, seek_to, encoding, bom_len);
                     return;
                 }
                 Ok(crate::engine::search::CompiledRegex::Fast(_)) => {}
                 Err(e) => {
                     let _ = tx.send(SearchBatchMsg {
-                        gen,
+                        generation,
                         batch: Vec::new(),
                         done: true,
                         truncated: false,
@@ -252,7 +252,7 @@ pub(crate) fn spawn_search(
                 Ok(r) => Some(r),
                 Err(e) => {
                     let _ = tx.send(SearchBatchMsg {
-                        gen,
+                        generation,
                         batch: Vec::new(),
                         done: true,
                         truncated: false,
@@ -276,7 +276,7 @@ pub(crate) fn spawn_search(
                 Ok(r) => Some(r),
                 Err(e) => {
                     let _ = tx.send(SearchBatchMsg {
-                        gen,
+                        generation,
                         batch: Vec::new(),
                         done: true,
                         truncated: false,
@@ -325,7 +325,7 @@ pub(crate) fn spawn_search(
             let total_size = m.len() as u64;
             if total_size == 0 {
                 let _ = tx.send(SearchBatchMsg {
-                    gen,
+                    generation,
                     batch: Vec::new(),
                     done: true,
                     truncated: false,
@@ -341,7 +341,7 @@ pub(crate) fn spawn_search(
                 Some((sb, sl)) if sb < total_size => (sb as usize, sl.max(1)),
                 Some(_) => {
                     let _ = tx.send(SearchBatchMsg {
-                        gen,
+                        generation,
                         batch: Vec::new(),
                         done: true,
                         truncated: false,
@@ -428,7 +428,7 @@ pub(crate) fn spawn_search(
                     // (a split range would finish the middle first).
                     let workers = rayon::current_num_threads().max(1);
                     (0..workers).into_par_iter().for_each(|_| loop {
-                        if stop.load(Ordering::Relaxed) || job_stale(gen_shared, gen, cancel) {
+                        if stop.load(Ordering::Relaxed) || job_stale(gen_shared, generation, cancel) {
                             return;
                         }
                         let i = next_chunk.fetch_add(1, Ordering::Relaxed);
@@ -491,7 +491,7 @@ pub(crate) fn spawn_search(
                 let mut line_base = initial_line;
                 let mut last_send = Instant::now();
                 for (idx, hits, chunk_total, nls) in ctx_rx.iter() {
-                    if job_stale(gen_shared, gen, cancel) {
+                    if job_stale(gen_shared, generation, cancel) {
                         stop.store(true, Ordering::Relaxed);
                         aborted = true;
                         break;
@@ -512,7 +512,7 @@ pub(crate) fn spawn_search(
                                 total_found += 1;
                                 if pending.len() >= search::SEARCH_BATCH {
                                     let _ = tx.send(SearchBatchMsg {
-                                        gen,
+                                        generation,
                                         batch: std::mem::take(&mut pending),
                                         done: false,
                                         truncated: false,
@@ -533,7 +533,7 @@ pub(crate) fn spawn_search(
                         // Flush per chunk (progress stays live even with no hits).
                         if !pending.is_empty() || last_send.elapsed() > Duration::from_millis(100) {
                             let _ = tx.send(SearchBatchMsg {
-                                gen,
+                                generation,
                                 batch: std::mem::take(&mut pending),
                                 done: false,
                                 truncated: false,
@@ -548,11 +548,11 @@ pub(crate) fn spawn_search(
                 }
             });
 
-            if aborted || job_stale(&gen_shared, gen, &cancel) {
+            if aborted || job_stale(&gen_shared, generation, &cancel) {
                 return;
             }
             let _ = tx.send(SearchBatchMsg {
-                gen,
+                generation,
                 batch: std::mem::take(&mut pending),
                 done: true,
                 truncated,
@@ -568,7 +568,7 @@ pub(crate) fn spawn_search(
             Ok(f) => f,
             Err(e) => {
                 let _ = tx.send(SearchBatchMsg {
-                    gen,
+                    generation,
                     batch: Vec::new(),
                     done: true,
                     truncated: false,
@@ -597,15 +597,14 @@ pub(crate) fn spawn_search(
             let mut truncated = false;
             let mut buf: Vec<u8> = Vec::new();
             let mut first = true;
-            if let Some((sb, sl)) = seek_to {
-                if reader.seek_start(sb).is_ok() {
+            if let Some((sb, sl)) = seek_to
+                && reader.seek_start(sb).is_ok() {
                     byte_off = sb;
                     line_no = sl.max(1);
                     first = sb == 0;
                 }
-            }
             loop {
-                if job_stale(&gen_shared, gen, &cancel) {
+                if job_stale(&gen_shared, generation, &cancel) {
                     return;
                 }
                 buf.clear();
@@ -711,7 +710,7 @@ pub(crate) fn spawn_search(
                     if pending.len() >= search::SEARCH_BATCH {
                         let b = std::mem::take(&mut pending);
                         let _ = tx.send(SearchBatchMsg {
-                            gen,
+                            generation,
                             batch: b,
                             done: false,
                             truncated: false,
@@ -727,7 +726,7 @@ pub(crate) fn spawn_search(
                     // Count-only tail: keep progress alive every 16k lines.
                     if truncated && line_no.is_multiple_of(16384) {
                         let _ = tx.send(SearchBatchMsg {
-                            gen,
+                            generation,
                             batch: Vec::new(),
                             done: false,
                             truncated: false,
@@ -740,11 +739,11 @@ pub(crate) fn spawn_search(
                 }
                 line_no += 1;
             }
-            if job_stale(&gen_shared, gen, &cancel) {
+            if job_stale(&gen_shared, generation, &cancel) {
                 return;
             }
             let _ = tx.send(SearchBatchMsg {
-                gen,
+                generation,
                 batch: std::mem::take(&mut pending),
                 done: true,
                 truncated,
@@ -791,7 +790,7 @@ pub(crate) fn spawn_search(
             8 * 1024
         };
         loop {
-            if job_stale(&gen_shared, gen, &cancel) {
+            if job_stale(&gen_shared, generation, &cancel) {
                 return; // dibatalkan (search_gen)
             }
             // Build combined buffer: carry + new bytes
@@ -804,7 +803,7 @@ pub(crate) fn spawn_search(
                 Ok(n) => n,
                 Err(e) => {
                     let _ = tx.send(SearchBatchMsg {
-                        gen,
+                        generation,
                         batch: Vec::new(),
                         done: true,
                         truncated,
@@ -861,7 +860,7 @@ pub(crate) fn spawn_search(
                 let mut prev_line = cur_line;
                 let mut prev_ls = 0usize;
                 for m in f.find_iter(hay) {
-                    if job_stale(&gen_shared, gen, &cancel) {
+                    if job_stale(&gen_shared, generation, &cancel) {
                         return;
                     }
                     // Matches fully inside the carried prefix were already
@@ -911,7 +910,7 @@ pub(crate) fn spawn_search(
                         if pending.len() >= search::SEARCH_BATCH {
                             let b = std::mem::take(&mut pending);
                             let _ = tx.send(SearchBatchMsg {
-                                gen,
+                                generation,
                                 batch: b,
                                 done: false,
                                 truncated: false,
@@ -935,7 +934,7 @@ pub(crate) fn spawn_search(
                 if !pending.is_empty() && (pending.len() >= 200 || is_last) {
                     let b = std::mem::take(&mut pending);
                     let _ = tx.send(SearchBatchMsg {
-                        gen,
+                        generation,
                         batch: b,
                         done: false,
                         truncated: false,
@@ -949,7 +948,7 @@ pub(crate) fn spawn_search(
                 // progress (one message per chunk is cheap).
                 if truncated {
                     let _ = tx.send(SearchBatchMsg {
-                        gen,
+                        generation,
                         batch: Vec::new(),
                         done: false,
                         truncated: false,
@@ -971,7 +970,7 @@ pub(crate) fn spawn_search(
                 let mut prev_line = cur_line;
                 let mut prev_ls = 0usize;
                 for m in re.find_iter(&combined) {
-                    if job_stale(&gen_shared, gen, &cancel) {
+                    if job_stale(&gen_shared, generation, &cancel) {
                         return;
                     }
                     let (s, e) = (m.start(), m.end());
@@ -1023,7 +1022,7 @@ pub(crate) fn spawn_search(
                         if pending.len() >= search::SEARCH_BATCH {
                             let b = std::mem::take(&mut pending);
                             let _ = tx.send(SearchBatchMsg {
-                                gen,
+                                generation,
                                 batch: b,
                                 done: false,
                                 truncated: false,
@@ -1045,7 +1044,7 @@ pub(crate) fn spawn_search(
                 if !pending.is_empty() && (pending.len() >= 200 || is_last) {
                     let b = std::mem::take(&mut pending);
                     let _ = tx.send(SearchBatchMsg {
-                        gen,
+                        generation,
                         batch: b,
                         done: false,
                         truncated: false,
@@ -1058,7 +1057,7 @@ pub(crate) fn spawn_search(
                 // Count-only tail: keep exact progress (one message/chunk).
                 if truncated {
                     let _ = tx.send(SearchBatchMsg {
-                        gen,
+                        generation,
                         batch: Vec::new(),
                         done: false,
                         truncated: false,
@@ -1073,11 +1072,11 @@ pub(crate) fn spawn_search(
                 }
             }
         }
-        if job_stale(&gen_shared, gen, &cancel) {
+        if job_stale(&gen_shared, generation, &cancel) {
             return;
         }
         let _ = tx.send(SearchBatchMsg {
-            gen,
+            generation,
             batch: std::mem::take(&mut pending),
             done: true,
             truncated,
