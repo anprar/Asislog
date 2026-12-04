@@ -8,6 +8,42 @@ numbers in BENCHMARK.md.
 
 Performance + responsiveness pass (P0) and a more capable SQL panel.
 
+### Follow-up 7: platform migration — every dependency current & maintained
+
+Changed
+
+- egui / eframe 0.32 -> 0.38. The app now implements `App::logic` +
+  `App::ui` (was `App::update`): panels are laid out inside the root `Ui`,
+  and background work (worker channels, follow/tail, search debounce,
+  session flush, downloads, IPC) runs in `logic`, which eframe keeps
+  calling while the window is minimized or fully covered — `ui` is then
+  skipped. Input (shortcuts, drag & drop) stays in `ui`, since a hidden
+  window only sees the last shown frame's input. Regression test included.
+- Renderer stays glow (OpenGL), as in the 0.32 builds; eframe 0.38's
+  default wgpu is not compiled in (smaller binary, safer on old office
+  GPUs / RDP).
+- Other majors: rfd 0.18, notify 9, fancy-regex 0.21, base64 0.23,
+  roaring 0.12 (+ every semver-compatible update).
+- Dormant crates replaced: winres -> winresource (maintained fork; EXE
+  icon + version info), lzma-rs -> lzma-rust2 (maintained; the same XZ
+  codec zip 9 and sevenz-rust2 already use).
+- Mouse wheel reads the raw wheel events itself (`ui::raw_wheel`): egui
+  0.38 removed `raw_scroll_delta`, and its smoothed delta would scroll
+  twice / keep drifting.
+
+Security
+
+- RustSec: 0 vulnerabilities and 0 unmaintained warnings.
+  - ttf-parser (unmaintained) only came in through winit's Adwaita
+    client-side decorations for Wayland; that winit feature is off (GNOME
+    on Wayland uses winit's plain fallback title bar).
+  - Screen-reader support (AccessKit) is enabled on Windows and macOS.
+    Not on Linux: accesskit_unix 0.24 (latest) still uses zbus 5's split
+    crates zvariant / zbus_names (unmaintained, merged into zbus 6). No
+    binary compiles them (`cargo tree -i zvariant --target <t>` is empty
+    for all three targets); they stay in the target-independent
+    Cargo.lock only, documented and ignored in `.cargo/audit.toml`.
+
 ### Follow-up 6: dependency security
 
 Security

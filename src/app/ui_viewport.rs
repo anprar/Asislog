@@ -12,7 +12,7 @@ use crate::ui::{
 use super::*;
 
 impl AsisLogApp {
-    pub(crate) fn render_viewport(&mut self, ctx: &egui::Context, cur_idx: usize) {
+    pub(crate) fn render_viewport(&mut self, root: &mut egui::Ui, ctx: &egui::Context, cur_idx: usize) {
         // Status fokus dihitung SEBELUM pinjam tab (navigasi keyboard di
         // bawah butuh tahu apakah caret sedang di kolom teks).
         let (field_focused, dialog_open) = self.focus_state(ctx);
@@ -32,7 +32,7 @@ impl AsisLogApp {
         let mut cfg_dirty_after = false;
         let session_after = false;
         // ---- viewport utama: memakai seluruh sisa tinggi CentralPanel ----
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(root, |ui| {
             // Ukur panel SEBELUM alokasi apa pun. Setelah konten digambar,
             // `ui.max_rect()` ikut memuai mengikuti konten (bisa ratusan px
             // di luar panel) — memakainya untuk baris aksi membuat tombol
@@ -111,14 +111,14 @@ impl AsisLogApp {
                 // Geser mendatar: wheel horizontal (trackpad) atau Shift+wheel.
                 // Hanya berguna saat Lipat mati (baris panjang).
                 if !wrap_on {
-                    let (dx, shift) = ctx.input(|i| (i.raw_scroll_delta.x, i.modifiers.shift));
-                    let hdelta = if dx != 0.0 { dx } else if shift { ctx.input(|i| i.raw_scroll_delta.y) } else { 0.0 };
+                    let (dx, shift) = ctx.input(|i| (crate::ui::raw_wheel(i).x, i.modifiers.shift));
+                    let hdelta = if dx != 0.0 { dx } else if shift { ctx.input(|i| crate::ui::raw_wheel(i).y) } else { 0.0 };
                     if hdelta != 0.0 {
                         let max_h = (tab.h_content_w - 400.0).max(0.0);
                         tab.h_scroll = (tab.h_scroll - hdelta).clamp(0.0, max_h);
                     }
                 }
-                let delta_y = ctx.input(|i| i.raw_scroll_delta.y);
+                let delta_y = ctx.input(|i| crate::ui::raw_wheel(i).y);
                 if delta_y != 0.0 && !ctx.input(|i| i.modifiers.shift) {
                     let step = ((delta_y.abs() / 20.0).ceil() as u64).clamp(1, 50);
                     if delta_y < 0.0 {
@@ -667,7 +667,7 @@ impl AsisLogApp {
                     ui.label(lang.tr("Cari cepat:"));
                     let re = ui.add(
                         egui::TextEdit::singleline(&mut tab.qf_text)
-                            .id(egui::Id::new("qf"))
+                            .id(egui::Id::unique("qf"))
                             .hint_text(lang.tr("Ketik untuk cari instan… (Enter berikutnya)"))
                             .desired_width(240.0),
                     );
@@ -1451,9 +1451,10 @@ mod tests {
                 screen_rect: Some(Self::screen()),
                 ..Default::default()
             };
-            let _ = self.ctx.run(raw, |ctx| {
-                eframe::App::update(&mut self.app, ctx, &mut self.frame);
-            });
+            self.ctx.run_ui(raw, |ui| {
+                { let c = ui.ctx().clone(); eframe::App::logic(&mut self.app, &c, &mut self.frame); eframe::App::ui(&mut self.app, ui, &mut self.frame) };
+            })
+            .drop_without_applying_deltas();
         }
 
         fn frame_events(&mut self, events: Vec<egui::Event>) {
@@ -1462,9 +1463,10 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = self.ctx.run(raw, |ctx| {
-                eframe::App::update(&mut self.app, ctx, &mut self.frame);
-            });
+            self.ctx.run_ui(raw, |ui| {
+                { let c = ui.ctx().clone(); eframe::App::logic(&mut self.app, &c, &mut self.frame); eframe::App::ui(&mut self.app, ui, &mut self.frame) };
+            })
+            .drop_without_applying_deltas();
         }
 
         fn hover_list(&mut self) {
@@ -1499,13 +1501,20 @@ mod tests {
         fn ctrl_c(&mut self) -> Option<String> {
             let raw = egui::RawInput {
                 screen_rect: Some(Self::screen()),
-                modifiers: egui::Modifiers::CTRL,
-                events: vec![egui::Event::Copy],
+                // Press Ctrl, copy, release Ctrl: in egui 0.38 modifier state
+                // persists across frames until the next ModifiersChanged.
+                events: vec![
+                    egui::Event::ModifiersChanged(egui::Modifiers::CTRL),
+                    egui::Event::Copy,
+                    egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+                ],
                 ..Default::default()
             };
-            let out = self.ctx.run(raw, |ctx| {
-                eframe::App::update(&mut self.app, ctx, &mut self.frame);
+            let mut out = self.ctx.run_ui(raw, |ui| {
+                { let c = ui.ctx().clone(); eframe::App::logic(&mut self.app, &c, &mut self.frame); eframe::App::ui(&mut self.app, ui, &mut self.frame) };
             });
+            // egui 0.38 asserts texture deltas are handled (no GPU here).
+            out.textures_delta.clear();
             out.platform_output.commands.into_iter().find_map(|c| match c {
                 egui::OutputCommand::CopyText(s) => Some(s),
                 _ => None,
@@ -1552,9 +1561,10 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = self.ctx.run(raw, |ctx| {
-                eframe::App::update(&mut self.app, ctx, &mut self.frame);
-            });
+            self.ctx.run_ui(raw, |ui| {
+                { let c = ui.ctx().clone(); eframe::App::logic(&mut self.app, &c, &mut self.frame); eframe::App::ui(&mut self.app, ui, &mut self.frame) };
+            })
+            .drop_without_applying_deltas();
         }
 
         /// Double click = two single clicks on the same line, ~120 ms apart
@@ -1659,6 +1669,31 @@ mod tests {
         assert!((3..200).contains(&moved), "held arrow repeats line by line, moved {moved}");
     }
 
+    /// eframe 0.38 runs ONLY `App::logic` while the window is minimized or
+    /// fully covered. Background work must still advance there: a search
+    /// started before hiding has to finish with no `ui` pass at all.
+    #[test]
+    fn hidden_window_logic_keeps_background_work_going() {
+        let mut h = Harness::open(20_000);
+        h.app.tabs[0].search_text = "id=1234".to_string();
+        h.app.tabs[0].debounce_at = Some(std::time::Instant::now());
+        for _ in 0..400 {
+            let raw = egui::RawInput { screen_rect: Some(Harness::screen()), ..Default::default() };
+            let out = h.ctx.run_logic(&raw, |ctx| eframe::App::logic(&mut h.app, ctx, &mut h.frame));
+            drop(out);
+            let t = &h.app.tabs[0];
+            if t.debounce_at.is_none() && !t.doc.search_in_progress && !t.doc.hits.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let t = &h.app.tabs[0];
+        assert!(t.debounce_at.is_none(), "debounced search must start from logic()");
+        assert!(!t.doc.search_in_progress, "search must finish without any ui pass");
+        // Lines are `id={:05}`: "id=1234" matches id=12340..=12349 only.
+        assert_eq!(t.doc.hits.len(), 10);
+    }
+
     #[test]
     fn headless_wheel_scroll_moves_top_row() {
         let mut h = Harness::open(5000);
@@ -1668,6 +1703,8 @@ mod tests {
         h.frame_events(vec![egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0.0, -120.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
             modifiers: egui::Modifiers::default(),
         }]);
         let after = h.app.tabs[0].top_row;
@@ -1677,6 +1714,8 @@ mod tests {
             h.frame_events(vec![egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
                 delta: egui::vec2(0.0, 120.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
                 modifiers: egui::Modifiers::default(),
             }]);
             if h.app.tabs[0].top_row == 0 {
@@ -1735,6 +1774,8 @@ mod tests {
         h.frame_events(vec![egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0.0, 20.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
             modifiers: egui::Modifiers::default(),
         }]);
         let moved = h.app.tabs[0].top_row;
@@ -2004,11 +2045,10 @@ mod tests {
         assert!(tab.doc.get_line_text(b).unwrap().starts_with(parts[parts.len() - 1]));
 
         // 4) Ctrl+A then Ctrl+C -> every line. (Held modifiers live in
-        //    RawInput.modifiers, as the real window reports them.)
+        //    Event::ModifiersChanged, as the real window reports them.)
         let raw = egui::RawInput {
             screen_rect: Some(Harness::screen()),
-            modifiers: egui::Modifiers::CTRL,
-            events: vec![egui::Event::Key {
+            events: vec![egui::Event::ModifiersChanged(egui::Modifiers::CTRL), egui::Event::Key {
                 key: egui::Key::A,
                 physical_key: None,
                 pressed: true,
@@ -2017,7 +2057,8 @@ mod tests {
             }],
             ..Default::default()
         };
-        let _ = h.ctx.run(raw, |ctx| eframe::App::update(&mut h.app, ctx, &mut h.frame));
+        h.ctx.run_ui(raw, |ui| { let c = ui.ctx().clone(); eframe::App::logic(&mut h.app, &c, &mut h.frame); eframe::App::ui(&mut h.app, ui, &mut h.frame) })
+            .drop_without_applying_deltas();
         let all = h.ctrl_c().expect("Ctrl+C after Ctrl+A");
         assert_eq!(all.lines().count(), 300);
         assert!(all.starts_with("INSERT_PART_0000"));
@@ -2032,9 +2073,9 @@ mod tests {
         h.frame_no_input();
         let pitch = ROW_PITCH.with(|p| p.get());
         let fid = viewer::mono_font_id(&h.ctx);
-        let text_h = h.ctx.fonts(|f| f.row_height(&fid));
+        let text_h = h.ctx.fonts_mut(|f| f.row_height(&fid));
         // A horizontal row is at least interact_size.y tall.
-        let row_h = text_h.max(h.ctx.style().spacing.interact_size.y);
+        let row_h = text_h.max(h.ctx.global_style().spacing.interact_size.y);
         // Pitch = row + the 2px frame margin, with NO item spacing between rows.
         assert!((pitch - (row_h + 2.0)).abs() < 1.0, "pitch {} vs row {}", pitch, row_h);
     }
@@ -2130,7 +2171,7 @@ mod tests {
             }],
         );
         assert!(
-            !egui::text_selection::LabelSelectionState::load(&h.ctx).has_selection(),
+            !h.ctx.plugin::<egui::text_selection::LabelSelectionState>().lock().has_selection(),
             "egui label text selection must stay off in the log view"
         );
         let before = (h.app.tabs[0].sel_anchor, h.app.tabs[0].sel_active);
@@ -2143,13 +2184,15 @@ mod tests {
                 vec![egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Line,
                     delta: egui::vec2(0.0, -3.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
                     modifiers: egui::Modifiers::default(),
                 }],
             );
         }
         assert!(h.app.tabs[0].top_row > 0, "wheel must scroll");
         assert_eq!((h.app.tabs[0].sel_anchor, h.app.tabs[0].sel_active), before);
-        assert!(!egui::text_selection::LabelSelectionState::load(&h.ctx).has_selection());
+        assert!(!h.ctx.plugin::<egui::text_selection::LabelSelectionState>().lock().has_selection());
     }
 
     #[test]
@@ -2166,6 +2209,8 @@ mod tests {
         h.frame_events(vec![egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0.0, 240.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
             modifiers: egui::Modifiers {
                 shift: true,
                 ..Default::default()
@@ -2180,6 +2225,8 @@ mod tests {
         h.frame_events(vec![egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(-240.0, 0.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
             modifiers: egui::Modifiers::default(),
         }]);
         h.frame_no_input();

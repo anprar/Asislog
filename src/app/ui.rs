@@ -33,7 +33,19 @@ impl eframe::App for AsisLogApp {
         }
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    /// Background polling + repaint pacing. eframe 0.38 calls this before
+    /// every `ui` pass AND while the window is minimized/occluded (when no
+    /// `ui` pass runs), so follow mode, indexing and searches keep moving.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_background(ctx);
+        self.schedule_repaint(ctx);
+    }
+
+    // egui 0.38: the app draws into a root `Ui` (panels live inside it);
+    // window-level code keeps using the Context.
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx_owned = root.ctx().clone();
+        let ctx = &ctx_owned;
         // Startup maximize enforcement: send unconditionally for the
         // first frames (the OS-reported flag can claim "maximized"
         // while the window is still normal-sized, so no early exit on
@@ -56,8 +68,8 @@ impl eframe::App for AsisLogApp {
                 let line = format!(
                     "frame={} screen={}x{} maximized={:?} monitor={}\n",
                     60 - self.maximize_probe as i32,
-                    ctx.screen_rect().width() as i32,
-                    ctx.screen_rect().height() as i32,
+                    ctx.content_rect().width() as i32,
+                    ctx.content_rect().height() as i32,
                     vp.maximized,
                     msgs,
                 );
@@ -73,28 +85,28 @@ impl eframe::App for AsisLogApp {
                 }
             }
         }
-        self.poll_background(ctx);
-        self.render_toolbar(ctx);
+        self.poll_input(ctx);
+        self.render_toolbar(root, ctx);
         if self.tabs.is_empty() {
-            self.render_empty(ctx);
+            self.render_empty(root, ctx);
             ctx.request_repaint_after(Duration::from_millis(400));
             return;
         }
         let cur_idx = self.current.min(self.tabs.len() - 1);
         if !self.zen_mode {
             // Search first (the hero row), then context + filter.
-            self.render_search(ctx, cur_idx);
-            self.render_tools(ctx, cur_idx);
+            self.render_search(root, ctx, cur_idx);
+            self.render_tools(root, ctx, cur_idx);
         } else if self.zen_search_open {
             self.render_zen_search(ctx, cur_idx);
         }
-        self.render_panels(ctx, cur_idx);
+        self.render_panels(root, ctx, cur_idx);
         // Side/bottom panels must be laid out BEFORE the CentralPanel (the
         // viewport); added after it, the histogram overlapped the log.
         if self.hist_panel_open {
-            self.render_histogram_panel(ctx, cur_idx);
+            self.render_histogram_panel(root, ctx, cur_idx);
         }
-        self.render_viewport(ctx, cur_idx);
+        self.render_viewport(root, ctx, cur_idx);
         self.render_dialogs_main(ctx, cur_idx);
         self.render_highlight(ctx);
         self.render_misc(ctx, cur_idx);
@@ -110,6 +122,11 @@ impl eframe::App for AsisLogApp {
         if self.palette_open {
             self.render_palette(ctx);
         }
+    }
+}
+
+impl AsisLogApp {
+    fn schedule_repaint(&self, ctx: &egui::Context) {
         // Repaint hanya saat ada yang bergerak: indeks/search/filter/marker
         // latar, debounce tertunda, follow aktif, unduhan, atau catatan
         // follow yang harus kedaluwarsa. Idle = tanpa repaint paksa

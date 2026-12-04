@@ -25,9 +25,9 @@ use crate::ui::{
 use super::*;
 
 impl AsisLogApp {
-    pub(crate) fn render_empty(&mut self, ctx: &egui::Context) {
+    pub(crate) fn render_empty(&mut self, root: &mut egui::Ui, _ctx: &egui::Context) {
             let lang = self.lang;
-            egui::CentralPanel::default().show(ctx, |ui| {
+            egui::CentralPanel::default().show(root, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(48.0);
                     ui.heading("AsisLog");
@@ -51,13 +51,13 @@ impl AsisLogApp {
 }
 
 impl AsisLogApp {
-    pub(crate) fn render_tools(&mut self, ctx: &egui::Context, cur_idx: usize) {
+    pub(crate) fn render_tools(&mut self, root: &mut egui::Ui, _ctx: &egui::Context, cur_idx: usize) {
         // ---- Baris konteks file: ramping 1 baris, anti-bertumpuk ----
         // Seluruh kontrol dalam ScrollArea mendatar (tidak wrap vertikal)
         // agar ruang vertikal hemat dan fokus tetap ke kolom Cari.
         let lang = self.lang;
         let mut sess_touch = false;
-        egui::TopBottomPanel::top("tools").show(ctx, |ui| {
+        egui::Panel::top("tools").show(root, |ui| {
             let tab = &mut self.tabs[cur_idx];
             egui::ScrollArea::horizontal()
                 .auto_shrink([false, true])

@@ -32,9 +32,9 @@ impl AsisLogApp {
     pub(crate) fn focus_state(&self, ctx: &egui::Context) -> (bool, bool) {
         let field = ["cari", "saring", "tandai-saring", "qf"]
             .iter()
-            .any(|id| ctx.memory(|m| m.focused() == Some(egui::Id::new(*id))))
+            .any(|id| ctx.memory(|m| m.focused() == Some(egui::Id::unique(*id))))
             // Any other focused text field (non-modal panels) also owns keys.
-            || ctx.wants_keyboard_input();
+            || ctx.egui_wants_keyboard_input();
         let dialog = self.hl_form.open
             || self.preset_save_open
             || self.mark_rename.open
@@ -109,7 +109,7 @@ impl AsisLogApp {
                 if self.zen_mode {
                     self.zen_search_open = true;
                 }
-                ctx.memory_mut(|m| m.request_focus(egui::Id::new("cari")));
+                ctx.memory_mut(|m| m.request_focus(egui::Id::unique("cari")));
             }
         }
         // Ctrl+Q: keluar aplikasi.

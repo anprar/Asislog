@@ -599,7 +599,7 @@ impl AsisLogApp {
         if self.options_open {
             let mut do_close = false;
             let mut apply = false;
-            let screen_h = ctx.screen_rect().height();
+            let screen_h = ctx.content_rect().height();
             let max_win_h = (screen_h * 0.85).max(300.0);
             egui::Window::new(lang.tr("Pengaturan"))
                 .collapsible(false)

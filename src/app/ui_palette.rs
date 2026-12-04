@@ -170,7 +170,7 @@ impl AsisLogApp {
                 if self.zen_mode {
                     self.zen_search_open = true;
                 }
-                ctx.memory_mut(|m| m.request_focus(egui::Id::new("cari")));
+                ctx.memory_mut(|m| m.request_focus(egui::Id::unique("cari")));
             }
             "toggle_zen" => {
                 self.zen_mode = !self.zen_mode;
@@ -338,7 +338,7 @@ impl AsisLogApp {
             }
             "focus_filter" => {
                 if !self.zen_mode {
-                    ctx.memory_mut(|m| m.request_focus(egui::Id::new("saring")));
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::unique("saring")));
                 }
             }
             "open_scope" => {

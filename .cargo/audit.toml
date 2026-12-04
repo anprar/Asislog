@@ -1,0 +1,10 @@
+# cargo-audit config (also read by rustsec/audit-check in CI).
+[advisories]
+# zvariant / zbus_names / zvariant_derive were merged into zbus 6. They are
+# only reachable through accesskit_unix (Linux screen-reader bridge), and
+# AccessKit is enabled for Windows/macOS only (see Cargo.toml), so NO
+# AsisLog binary compiles them: `cargo tree -i zvariant --target <t>` is
+# empty for linux, windows and macos. They remain in Cargo.lock only because
+# the lockfile is target-independent. Drop these once accesskit_unix moves
+# to zbus 6 (re-check on every egui upgrade).
+ignore = ["RUSTSEC-2026-0370", "RUSTSEC-2026-0371", "RUSTSEC-2026-0372"]

@@ -569,36 +569,39 @@ mod tests {
     #[test]
     fn test_search_focus_id() {
         let ctx = egui::Context::default();
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::TopBottomPanel::top("search").show(ctx, |ui| {
+        ctx.run_ui(Default::default(), |root| {
+            egui::Panel::top("search").show(root, |ui| {
                 let mut s = String::new();
-                let resp = ui.add(egui::TextEdit::singleline(&mut s).id(egui::Id::new("cari")));
-                assert_eq!(resp.id, egui::Id::new("cari"), "resp.id = {:?}, Id::new('cari') = {:?}", resp.id, egui::Id::new("cari"));
+                let resp = ui.add(egui::TextEdit::singleline(&mut s).id(egui::Id::unique("cari")));
+                assert_eq!(resp.id, egui::Id::unique("cari"), "resp.id = {:?}, Id::unique('cari') = {:?}", resp.id, egui::Id::unique("cari"));
             });
-        });
+        })
+            .drop_without_applying_deltas();
     }
 
     #[test]
     fn test_ctrl_f_binding_fired() {
         let ctx = egui::Context::default();
         let mut raw = egui::RawInput::default();
-        raw.modifiers.ctrl = true;
-        raw.modifiers.command = true;
+        let mods = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        raw.events.push(egui::Event::ModifiersChanged(mods));
         raw.events.push(egui::Event::Key {
             key: egui::Key::F,
             physical_key: Some(egui::Key::F),
             pressed: true,
             repeat: false,
-            modifiers: raw.modifiers,
+            modifiers: mods,
         });
 
-        let _ = ctx.run(raw, |ctx| {
+        ctx.run_ui(raw, |ui| {
+            let ctx = ui.ctx();
             let parsed = ParsedBinding {
                 key: egui::Key::F,
                 req: Mods { ctrl: true, shift: false, alt: false },
                 extra: Mods { ctrl: false, shift: false, alt: true },
             };
             assert!(binding_fired(ctx, &parsed));
-        });
+        })
+            .drop_without_applying_deltas();
     }
 }

@@ -29,7 +29,7 @@ pub fn x_to_col(ctx: &egui::Context, font_id: &egui::FontId, text: &str, x: f32)
         if end == 0 {
             return 0.0;
         }
-        ctx.fonts(|f| {
+        ctx.fonts_mut(|f| {
             f.layout(
                 text[..end].to_owned(),
                 font_id.clone(),
@@ -88,8 +88,8 @@ pub fn pos_to_col(
                 ..Default::default()
             },
         );
-        let galley = ctx.fonts(|f| f.layout_job(job));
-        galley.cursor_from_pos(pos).index as u32
+        let galley = ctx.fonts_mut(|f| f.layout_job(job));
+        galley.cursor_from_pos(pos).index.0 as u32
     } else {
         x_to_col(ctx, font_id, text, pos.x)
     }
@@ -99,7 +99,7 @@ pub fn pos_to_col(
 /// Viewport monospace FontId from the live style (tracks zoom + font
 /// choice — the same id every log label is rendered with).
 pub fn mono_font_id(ctx: &egui::Context) -> egui::FontId {
-    ctx.style()
+    ctx.global_style()
         .text_styles
         .get(&egui::TextStyle::Monospace)
         .cloned()
@@ -1001,7 +1001,8 @@ mod tests {
         // Headless: drive one frame so fonts load (same measure path the
         // viewport uses at runtime).
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let ctx = ui.ctx();
             let fid = egui::FontId::monospace(14.0);
             let text = "hello world";
             assert_eq!(x_to_col(ctx, &fid, text, -5.0), 0);
@@ -1011,7 +1012,7 @@ mod tests {
             // Exactness vs the layout engine itself (no hardcoded pixels):
             // x just below/above a measured boundary snaps to that char.
             let w = |s: &str| {
-                ctx.fonts(|f| {
+                ctx.fonts_mut(|f| {
                     f.layout(s.to_owned(), fid.clone(), egui::Color32::WHITE, f32::INFINITY).size().x
                 })
             };
@@ -1030,14 +1031,15 @@ mod tests {
             assert_eq!(x_to_col(ctx, &fid, "aあb\tc", 0.1), 0);
             assert_eq!(x_to_col(ctx, &fid, "aあb\tc", w1 - 0.1), 1);
             assert_eq!(x_to_col(ctx, &fid, "aあb\tc", w1 + 0.1), 1);
-        });
+        })
+            .drop_without_applying_deltas();
     }
 
     #[test]
     fn render_log_line_with_wrap_and_portion_smoke() {
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        ctx.run_ui(egui::RawInput::default(), |root| {
+            egui::CentralPanel::default().show(root, |ui| {
                 let rules = vec![];
                 // Plain line without wrap
                 let _r1 = render_log_line(ui, "2026-09-09 checkpoint ok", LineKind::Normal, true, &rules, false, None, None);
@@ -1048,13 +1050,15 @@ mod tests {
                 // Stack trace line with wrap and portion
                 let _r4 = render_log_line(ui, "    at com.test.Main.run(Main.java:10)", LineKind::Error, true, &rules, false, Some(200.0), Some((7, 15)));
             });
-        });
+        })
+            .drop_without_applying_deltas();
     }
 
     #[test]
     fn pos_to_col_wrap_test() {
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let ctx = ui.ctx();
             let fid = egui::FontId::monospace(14.0);
             let text = "First line long enough to wrap onto the second line for sure";
             let c0 = pos_to_col(ctx, &fid, text, egui::vec2(10.0, 5.0), Some(120.0));
@@ -1062,6 +1066,7 @@ mod tests {
             // On second visual row: y is lower down
             let c_wrapped = pos_to_col(ctx, &fid, text, egui::vec2(20.0, 30.0), Some(120.0));
             assert!(c_wrapped > c0, "Wrapped row cursor must advance: c_wrapped={}, c0={}", c_wrapped, c0);
-        });
+        })
+            .drop_without_applying_deltas();
     }
 }

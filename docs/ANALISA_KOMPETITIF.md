@@ -11,7 +11,7 @@ Scope: source, features, UI/UX, performance claims, scoring vs free & paid peers
 |---|---|
 | Category | Read-only large-log / text **viewer** (not editor) |
 | Version | 0.3.1 (2026-09-10) |
-| Stack | Rust 2021, egui/eframe 0.32, mmap2, memchr, aho-corasick, regex + fancy-regex, rayon, roaring, notify |
+| Stack | Rust 2021, egui/eframe 0.38, mmap2, memchr, aho-corasick, regex + fancy-regex, rayon, roaring, notify |
 | Size | ~7 MB binary → ~2.55 MB UPX --lzma → ZIP |
 | Platforms (CI) | Windows x64 + Linux x64 (no macOS release artifact) |
 | License | MIT |

@@ -408,7 +408,7 @@ impl AsisLogApp {
     /// Terapkan zoom ke text style egui (visuals milik tema, tak disentuh).
     pub(crate) fn apply_zoom(ctx: &egui::Context, zoom: f32) {
         let z = zoom.clamp(0.7, 1.8);
-        let mut style = (*ctx.style()).clone();
+        let mut style = (*ctx.global_style()).clone();
         let px = |base: f32| base * z;
         style.text_styles.insert(
             egui::TextStyle::Monospace,
@@ -430,7 +430,7 @@ impl AsisLogApp {
             egui::TextStyle::Heading,
             egui::FontId::new(px(18.0), egui::FontFamily::Proportional),
         );
-        ctx.set_style(style);
+        ctx.set_global_style(style);
     }
 
     /// Tinggi baris viewport mengikuti zoom dan line-height proporsional (C-B3).

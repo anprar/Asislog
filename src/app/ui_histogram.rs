@@ -22,20 +22,20 @@ fn minute_label(unix_min: i64) -> String {
 }
 
 impl AsisLogApp {
-    pub(crate) fn render_histogram_panel(&mut self, ctx: &egui::Context, cur_idx: usize) {
+    pub(crate) fn render_histogram_panel(&mut self, root: &mut egui::Ui, ctx: &egui::Context, cur_idx: usize) {
         let lang = self.lang;
         let mut close = false;
         let mut jump_target_row: Option<u64> = None;
         let mut jump_line: Option<u64> = None;
-        let dark = ctx.style().visuals.dark_mode;
+        let dark = ctx.global_style().visuals.dark_mode;
 
         let tab = &mut self.tabs[cur_idx];
         let total_rows = tab.total_view_rows();
 
-        egui::TopBottomPanel::bottom("histogram_panel")
+        egui::Panel::bottom("histogram_panel")
             .resizable(true)
-            .default_height(140.0)
-            .show(ctx, |ui| {
+            .default_size(140.0)
+            .show(root, |ui| {
                 ui.horizontal(|ui| {
                     ui.strong(lang.tr("Histogram ERROR per Menit (Klik bar untuk melompat)"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -88,7 +88,7 @@ impl AsisLogApp {
                         // Interaction per bar: hover tooltip & click to jump
                         let bar_resp = ui.interact(
                             egui::Rect::from_min_max(egui::pos2(x0, rect.top()), egui::pos2(x1, rect.bottom())),
-                            ui.id().with(i),
+                            ui.scope_id().with(i),
                             egui::Sense::click(),
                         );
 

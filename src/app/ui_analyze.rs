@@ -794,13 +794,13 @@ impl AsisLogApp {
         });
 
         // ---- editor with syntax coloring; Ctrl+Enter runs ----
-        let editor_id = egui::Id::new("an_sql_editor");
+        let editor_id = egui::Id::unique("an_sql_editor");
         let ctrl_enter = ui.memory(|m| m.has_focus(editor_id))
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
         let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
             let mut job = sql_layout_job(buf.as_str(), dark, egui::TextStyle::Monospace.resolve(ui.style()));
             job.wrap.max_width = wrap;
-            ui.fonts(|f| f.layout_job(job))
+            ui.fonts_mut(|f| f.layout_job(job))
         };
         ui.add(
             egui::TextEdit::multiline(&mut app.analyze.sql_text)
@@ -1193,7 +1193,7 @@ impl AsisLogApp {
         let (area, resp) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h * rows_vis as f32), egui::Sense::hover());
         if resp.hovered() {
-            let dy = ui.input(|i| i.raw_scroll_delta.y);
+            let dy = ui.input(|i| crate::ui::raw_wheel(i).y);
             if dy != 0.0 {
                 let step = ((dy.abs() / row_h).ceil() as u64).max(1);
                 app.analyze.tl_top = if dy < 0.0 {

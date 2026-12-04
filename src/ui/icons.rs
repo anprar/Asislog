@@ -217,9 +217,9 @@ mod tests {
         // trailing NBSPs have to widen a real menu_button. Fails loudly if
         // egui ever trims them from measurement.
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        ctx.run_ui(egui::RawInput::default(), |root| {
             let (plain_w, padded_w) = egui::CentralPanel::default()
-                .show(ctx, |ui| {
+                .show(root, |ui| {
                     let a = ui
                         .menu_button("Riwayat", |_| {})
                         .response
@@ -235,7 +235,8 @@ mod tests {
                 plain_w,
                 padded_w
             );
-        });
+        })
+            .drop_without_applying_deltas();
     }
 
     #[test]

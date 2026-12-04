@@ -11,7 +11,7 @@ Cakupan: source, fitur, UI/UX, klaim kinerja, penilaian vs pesaing gratis & berb
 |---|---|
 | Kategori | **Penampil** log/teks berukuran besar (read-only, bukan editor) |
 | Versi | 0.3.2 (2026-09-12) |
-| Stack | Rust 2021, egui/eframe 0.32, mmap2, memchr, aho-corasick, regex + fancy-regex, rayon, roaring, notify |
+| Stack | Rust 2021, egui/eframe 0.38, mmap2, memchr, aho-corasick, regex + fancy-regex, rayon, roaring, notify |
 | Ukuran | biner ~7 MB → ~2,55 MB UPX --lzma → ZIP |
 | Platform (CI) | Windows x64 + Linux x64 (belum ada artefak rilis macOS) |
 | Lisensi | MIT |

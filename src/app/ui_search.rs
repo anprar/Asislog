@@ -25,7 +25,7 @@ use crate::ui::{
 use super::*;
 
 impl AsisLogApp {
-    pub(crate) fn render_search(&mut self, ctx: &egui::Context, cur_idx: usize) {
+    pub(crate) fn render_search(&mut self, root: &mut egui::Ui, ctx: &egui::Context, cur_idx: usize) {
         // ---- Baris 2: pencarian (pusat UI, full-width) ----
         let lang = self.lang;
         // Label pintasan dinamis: dihitung sebelum pinjam tab (&self vs
@@ -39,7 +39,7 @@ impl AsisLogApp {
         );
         let open_range = std::mem::take(&mut self.filter_open_range);
         let filter_all = std::mem::take(&mut self.filter_apply_all);
-        egui::TopBottomPanel::top("search").show(ctx, |ui| {
+        egui::Panel::top("search").show(root, |ui| {
             // Pinjam terpisah agar closure menu tak konflik.
             let tab = &mut self.tabs[cur_idx];
             let presets = &mut self.presets;
@@ -106,7 +106,7 @@ impl AsisLogApp {
                 let resp = ui.add_sized(
                     egui::vec2(w, 0.0),
                     egui::TextEdit::singleline(&mut tab.search_text)
-                        .id(egui::Id::new("cari"))
+                        .id(egui::Id::unique("cari"))
                         .hint_text(lang.tr("Cari teks, exception, request ID, atau regex… (Ctrl+F)")),
                 );
                 search_focused = resp.has_focus();
@@ -170,7 +170,7 @@ impl AsisLogApp {
                 // Info hasil / progress / state machine (P1-12).
                 // Chip status: NoSearch/Searching/AutoRefreshing/Static/Truncated/Error.
                 // Warna chip sadar-tema: kuning murni tak terbaca di tema terang.
-                let dark = ctx.style().visuals.dark_mode;
+                let dark = ctx.global_style().visuals.dark_mode;
                 let st = tab.search_state();
                 let (chip_col, chip_txt) = match st {
                     crate::app::tab::SearchState::NoSearch => (egui::Color32::GRAY, st.label_in(lang)),
@@ -359,7 +359,7 @@ impl AsisLogApp {
                         tab.case_sensitive = h.case_sensitive;
                         tab.debounce_at = None;
                         tab.start_search(history);
-                        ctx.memory_mut(|m| m.request_focus(egui::Id::new("cari")));
+                        ctx.memory_mut(|m| m.request_focus(egui::Id::unique("cari")));
                     }
                     tab.sug_active = search_focused || resp_hovered;
                 } else {
@@ -403,7 +403,7 @@ impl AsisLogApp {
                 ui.horizontal(|ui| {
                     let re = ui.add(
                         egui::TextEdit::singleline(&mut tab.search_text)
-                            .id(egui::Id::new("cari"))
+                            .id(egui::Id::unique("cari"))
                             .hint_text(lang.tr("Cari ..."))
                             .desired_width(220.0),
                     );
@@ -470,7 +470,7 @@ pub(crate) fn filter_controls(
                 // the old bare "ERROR -DEBUG" read like an active filter.
                 let fresp = ui.add(
                     egui::TextEdit::singleline(&mut tab.filter_text)
-                        .id(egui::Id::new("saring"))
+                        .id(egui::Id::unique("saring"))
                         .hint_text(
                             egui::RichText::new(lang.tr("contoh: ERROR -DEBUG · Enter = terapkan"))
                                 .italics()

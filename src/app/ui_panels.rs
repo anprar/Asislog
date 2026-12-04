@@ -25,23 +25,23 @@ use crate::ui::{
 use super::*;
 
 impl AsisLogApp {
-    pub(crate) fn render_panels(&mut self, ctx: &egui::Context, cur_idx: usize) {
+    pub(crate) fn render_panels(&mut self, root: &mut egui::Ui, ctx: &egui::Context, cur_idx: usize) {
         let lang = self.lang;
         // Panel penanda (kiri, bisa diubah lebarnya agar tak menekan viewport)
         if self.tabs[cur_idx].show_bookmarks {
             let dark = self.tema_state.1;
-            egui::SidePanel::left("penanda")
+            egui::Panel::left("penanda")
                 .resizable(true)
-                .default_width(260.0)
-                .min_width(180.0)
-                .max_width(460.0)
-                .show(ctx, |ui| {
+                .default_size(260.0)
+                .min_size(180.0)
+                .max_size(460.0)
+                .show(root, |ui| {
                     ui.heading(lang.tr("Penanda"));
                     ui.label(lang.tr("Ctrl+B tandai - F2 ubah label - Alt+Atas/Bawah pindah"));
                     let tab = &mut self.tabs[cur_idx];
                     ui.add(
                         egui::TextEdit::singleline(&mut tab.mark_query)
-                            .id(egui::Id::new("tandai-saring"))
+                            .id(egui::Id::unique("tandai-saring"))
                             .hint_text(lang.tr("Saring penanda…"))
                             .desired_width(f32::INFINITY),
                     );
@@ -111,9 +111,9 @@ impl AsisLogApp {
 
         // ---- status bawah: grup ringkas, gulir mendatar bila sempit ----
         // Tinggi mengikuti zoom agar proporsional dengan teks.
-        egui::TopBottomPanel::bottom("status")
-            .exact_height((26.0 * self.zoom).round().clamp(22.0, 40.0))
-            .show(ctx, |ui| {
+        egui::Panel::bottom("status")
+            .exact_size((26.0 * self.zoom).round().clamp(22.0, 40.0))
+            .show(root, |ui| {
                 let tab = &self.tabs[cur_idx];
                 egui::ScrollArea::horizontal()
                     .auto_shrink([false, false])
@@ -197,18 +197,18 @@ impl AsisLogApp {
         if idle {
             return;
         }
-        let mut panel = egui::TopBottomPanel::bottom("hasil")
-            .max_height(if split { 600.0 } else { 460.0 });
+        let mut panel = egui::Panel::bottom("hasil")
+            .max_size(if split { 600.0 } else { 460.0 });
         if show_body {
             panel = panel
                 .resizable(true)
-                .default_height(if split { 320.0 } else { 180.0 })
-                .min_height(if split { 120.0 } else { 30.0 });
+                .default_size(if split { 320.0 } else { 180.0 })
+                .min_size(if split { 120.0 } else { 30.0 });
         } else {
             // Header saja; tinggi ikut zoom agar teks tak terpotong.
-            panel = panel.exact_height((28.0 * self.zoom).round().clamp(24.0, 44.0));
+            panel = panel.exact_size((28.0 * self.zoom).round().clamp(24.0, 44.0));
         }
-        panel.show(ctx, |ui| {
+        panel.show(root, |ui| {
                 // Snapshot yang sedang dilihat (None = live). Disalin keluar
                 // dulu agar pinjam tab di bawah tidak konflik.
                 let kept_view: Option<usize> = self.tabs[cur_idx].kept_view;

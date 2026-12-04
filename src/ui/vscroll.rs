@@ -152,7 +152,7 @@ pub fn drag_rows(
 
 /// egui temp-memory key of the last bar rect.
 pub fn rect_id() -> egui::Id {
-    egui::Id::new("asislog_vscroll_rect")
+    egui::Id::unique("asislog_vscroll_rect")
 }
 
 /// Per-bar press state kept in egui temp memory between frames.
@@ -185,7 +185,7 @@ pub fn show(
     dark: bool,
     lang: Lang,
 ) -> Outcome {
-    let id = ui.id().with("asislog_vscroll");
+    let id = ui.scope_id().with("asislog_vscroll");
     let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
     // Last laid-out bar rect (headless tests locate the bar through it).
     ui.data_mut(|d| d.insert_temp(rect_id(), rect));

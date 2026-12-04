@@ -10,8 +10,15 @@ name = "asislog"
 path = "src/main.rs"
 
 [dependencies]
-eframe = "0.32"
-egui = "0.32"
+# glow (OpenGL) renderer, same as the 0.32 builds users run today;
+# eframe 0.38 defaults to wgpu (bigger binary, riskier on old office
+# GPUs / RDP). Default features minus wgpu/system_fonts/web.
+eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "links", "glow", "wayland", "x11"] }
+# Same winit eframe uses, with its defaults EXCEPT wayland-csd-adwaita:
+# that pulls sctk-adwaita -> ab_glyph -> ttf-parser (unmaintained,
+# RUSTSEC-2026-0192). GNOME/Wayland then gets winit's plain fallback frame.
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+egui = "0.38"
 memmap2 = "0.9"
 memchr = "2.8"
 aho-corasick = "1.1"
@@ -51,6 +58,12 @@ ureq = { version = "3", features = ["rustls"] }
 roaring = "0.12"
 # PNG only (logo decode check): keep the tree lean, no extra codecs.
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Screen-reader support (AccessKit) on Windows and macOS. Not on Linux:
+# accesskit_unix 0.24 (latest) still uses zbus 5's split crates zvariant /
+# zbus_names (unmaintained, merged into zbus 6: RUSTSEC-2026-0370/71/72).
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["accesskit"] }
 
 [dev-dependencies]
 tempfile = "3"

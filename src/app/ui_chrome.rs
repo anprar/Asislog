@@ -26,19 +26,31 @@ use crate::ui::icons as logo_icons;
 use super::*;
 
 impl AsisLogApp {
-    pub(crate) fn poll_background(&mut self, ctx: &egui::Context) {
+    /// Input-driven work: drag & drop and keyboard shortcuts. Runs in
+    /// `App::ui` only — while the window is hidden eframe 0.38 replays the
+    /// LAST shown frame's input to `App::logic`, which would re-fire them.
+    pub(crate) fn poll_input(&mut self, ctx: &egui::Context) {
         // Drag-drop
         let dropped: Vec<PathBuf> = ctx
             .input(|i| i.raw.dropped_files.clone())
             .into_iter()
-            .filter_map(|f| f.path)
+            // egui 0.38: DroppedFile is a trait object; native paths are
+            // absolute, an empty path means "no file system path".
+            .map(|f| f.path().to_path_buf())
+            .filter(|p| !p.as_os_str().is_empty())
             .collect();
         for p in dropped {
             self.open_file(p);
         }
 
         self.handle_shortcuts(ctx);
+    }
 
+    /// Background work (worker channels, follow/tail, debounce, session
+    /// flush, downloads, IPC, update check). Runs in `App::logic`, so it
+    /// keeps going while the window is minimized or fully covered
+    /// (eframe 0.38 then skips `App::ui` entirely).
+    pub(crate) fn poll_background(&mut self, ctx: &egui::Context) {
         // Terapkan tema pilihan (hanya saat berubah agar hemat).
         // `Sistem` dibaca dari OS tiap frame sehingga mengikuti perubahan OS.
         let (vis, dark_now) = self.tema.resolve(ctx);
@@ -167,11 +179,11 @@ impl AsisLogApp {
 }
 
 impl AsisLogApp {
-    pub(crate) fn render_toolbar(&mut self, ctx: &egui::Context) {
+    pub(crate) fn render_toolbar(&mut self, root: &mut egui::Ui, ctx: &egui::Context) {
         let lang = self.lang;
         // Layar Penuh (dulu "Zen"): 1 baris dinamis ramping, menghemat ~150px vertikal
         if self.zen_mode {
-            egui::TopBottomPanel::top("zen_toolbar").show(ctx, |ui| {
+            egui::Panel::top("zen_toolbar").show(root, |ui| {
                 ui.horizontal(|ui| {
                     logo_icons::paint_logo(ui, 20.0);
                     ui.strong("AsisLog");
@@ -213,7 +225,7 @@ impl AsisLogApp {
         // Desain: 1 baris menu (File/Riwayat/Workspace/Tampilan/Alat/Bantuan)
         // + kanan utilitas ringkas. Anti-bertumpuk: horizontal tunggal
         // (tanpa wrap) agar fokus user tetap ke kolom Cari di bawahnya.
-        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
+        egui::Panel::top("toolbar").show(root, |ui| {
             // Aksi tertunda dari menu (dieksekusi setelah pinjam UI selesai).
             let mut goto_open = false;
             let mut export_open = false;

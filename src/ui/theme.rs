@@ -134,7 +134,6 @@ impl Tema {
                 v.override_text_color = Some(egui::Color32::WHITE);
                 v.panel_fill = egui::Color32::BLACK;
                 v.extreme_bg_color = egui::Color32::BLACK;
-                v.code_bg_color = egui::Color32::BLACK;
                 v.selection.bg_fill = egui::Color32::from_rgb(255, 220, 0);
                 v.selection.stroke.color = egui::Color32::BLACK;
                 v.warn_fg_color = egui::Color32::YELLOW;
@@ -145,7 +144,6 @@ impl Tema {
                 let mut v = egui::Visuals::dark();
                 v.panel_fill = egui::Color32::from_rgb(18, 28, 48);
                 v.extreme_bg_color = egui::Color32::from_rgb(10, 16, 30);
-                v.code_bg_color = egui::Color32::from_rgb(10, 16, 30);
                 // Kontras dinaikkan: teks putih, seleksi/hover biru tegas.
                 v.override_text_color = Some(egui::Color32::from_rgb(235, 242, 252));
                 v.selection.bg_fill = egui::Color32::from_rgb(70, 130, 205);
@@ -167,7 +165,6 @@ impl Tema {
                 let mut v = egui::Visuals::dark();
                 v.panel_fill = egui::Color32::from_rgb(0, 43, 54);
                 v.extreme_bg_color = egui::Color32::from_rgb(7, 54, 66);
-                v.code_bg_color = egui::Color32::from_rgb(7, 54, 66);
                 v.override_text_color = Some(egui::Color32::from_rgb(131, 148, 150));
                 v.selection.bg_fill = egui::Color32::from_rgb(38, 139, 210);
                 v.selection.stroke.color = egui::Color32::WHITE;
@@ -186,7 +183,6 @@ impl Tema {
                 let mut v = egui::Visuals::dark();
                 v.panel_fill = egui::Color32::from_rgb(39, 40, 34);
                 v.extreme_bg_color = egui::Color32::from_rgb(30, 31, 28);
-                v.code_bg_color = egui::Color32::from_rgb(30, 31, 28);
                 v.override_text_color = Some(egui::Color32::from_rgb(248, 248, 242));
                 v.selection.bg_fill = egui::Color32::from_rgb(117, 113, 94);
                 v.selection.stroke.color = egui::Color32::WHITE;
@@ -200,7 +196,6 @@ impl Tema {
                 let mut v = egui::Visuals::dark();
                 v.panel_fill = egui::Color32::from_rgb(45, 45, 48);
                 v.extreme_bg_color = egui::Color32::from_rgb(30, 30, 32);
-                v.code_bg_color = egui::Color32::from_rgb(30, 30, 32);
                 v.override_text_color = Some(egui::Color32::from_rgb(220, 220, 220));
                 v.selection.bg_fill = egui::Color32::from_rgb(38, 79, 120);
                 v.selection.stroke.color = egui::Color32::WHITE;
