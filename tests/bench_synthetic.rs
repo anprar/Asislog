@@ -162,7 +162,11 @@ fn bench_archives_open() {
         let mut src: &[u8] = &raw;
         let mut w = f;
         let t = Instant::now();
-        lzma_rs::xz_compress(&mut src, &mut w).unwrap();
+        {
+            let mut xw = lzma_rust2::XzWriter::new(&mut w, lzma_rust2::XzOptions::with_preset(6)).unwrap();
+            std::io::copy(&mut src, &mut xw).unwrap();
+            xw.finish().unwrap();
+        }
         eprintln!("[bench-arch] fixture xz compress: {:.1}s", t.elapsed().as_secs_f64());
     }
     let zip = dir.join("synth.zip");

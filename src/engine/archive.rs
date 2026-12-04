@@ -208,7 +208,7 @@ pub fn open_maybe_archive(path: &Path) -> Result<OpenedFile, String> {
             let out = dir.join(sanitize(base));
             let mut w = std::fs::File::create(&out)
                 .map_err(|e| format!("Gagal mengekstrak: {}", e))?;
-            lzma_rs::xz_decompress(&mut rdr, &mut w)
+            std::io::copy(&mut lzma_rust2::XzReader::new(&mut rdr, true), &mut w)
                 .map_err(|e| format!("Xz tidak valid: {}", e))?;
             let note = format!("Dari xz: {}", path.display());
             redirect_tar_if_needed(&out, &note)
@@ -301,7 +301,7 @@ pub fn open_maybe_archive(path: &Path) -> Result<OpenedFile, String> {
             {
                 let mut w = std::fs::File::create(&tmp_tar)
                     .map_err(|e| format!("Gagal mengekstrak: {}", e))?;
-                lzma_rs::xz_decompress(&mut rdr, &mut w)
+                std::io::copy(&mut lzma_rust2::XzReader::new(&mut rdr, true), &mut w)
                     .map_err(|e| format!("Xz tidak valid: {}", e))?;
             }
             let opened = open_tar_source(&stem, || {
@@ -692,7 +692,11 @@ mod tests {
             let f = std::fs::File::create(&xp).unwrap();
             let mut src: &[u8] = b"hello xz\n";
             let mut w = f;
-            lzma_rs::xz_compress(&mut src, &mut w).unwrap();
+            {
+            let mut xw = lzma_rust2::XzWriter::new(&mut w, lzma_rust2::XzOptions::with_preset(6)).unwrap();
+            std::io::copy(&mut src, &mut xw).unwrap();
+            xw.finish().unwrap();
+        }
         }
         let opened = open_maybe_archive(&xp).unwrap();
         assert_eq!(
@@ -745,7 +749,11 @@ mod tests {
             let f = std::fs::File::create(&txz).unwrap();
             let mut src: &[u8] = &tar_bytes;
             let mut w = f;
-            lzma_rs::xz_compress(&mut src, &mut w).unwrap();
+            {
+            let mut xw = lzma_rust2::XzWriter::new(&mut w, lzma_rust2::XzOptions::with_preset(6)).unwrap();
+            std::io::copy(&mut src, &mut xw).unwrap();
+            xw.finish().unwrap();
+        }
         }
         let opened = open_maybe_archive(&txz).unwrap();
         assert!(std::fs::read_to_string(&opened.path).unwrap().contains("line1"));

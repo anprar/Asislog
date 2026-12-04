@@ -13,23 +13,23 @@ path = "src/main.rs"
 eframe = "0.32"
 egui = "0.32"
 memmap2 = "0.9"
-memchr = "2.7"
+memchr = "2.8"
 aho-corasick = "1.1"
-regex = "1.11"
+regex = "1.13"
 # fancy-regex: fallback for complex patterns the fast `regex` engine rejects
 # (look-around, backreferences). Slower (backtracking) but correct; the fast
 # path is always tried first. Pure Rust, portable single binary kept.
-fancy-regex = "0.19"
+fancy-regex = "0.21"
 encoding_rs = "0.8"
-rfd = "0.15"
-rayon = "1.10"
+rfd = "0.18"
+rayon = "1.12"
 # Native file watch (ReadDirectoryChangesW / inotify / FSEvents) — OS events
 # trigger an immediate follow poll; interval polling stays as fallback.
-notify = "8"
+notify = "9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chardetng = "1"
-base64 = "0.22"
+base64 = "0.23"
 flate2 = "1"
 tar = "0.4"
 # zip 9: v2 had RUSTSEC-2026-0367/0368/0369/0429/0545/0548 (fixed in 9.0.5+).
@@ -39,19 +39,23 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # (bzip2 0.6 uses the libbz2-rs-sys backend, no C compiler needed).
 # No system libraries, still a single portable binary.
 bzip2 = "0.6"
-lzma-rs = "0.3"
+# lzma-rust2: maintained XZ codec (lzma-rs is dormant); already pulled
+# in by zip 9 / sevenz-rust2, so one LZMA implementation in the tree.
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
 # sevenz-rust2: maintained fork (sevenz-rust is unmaintained and has
 # RUSTSEC-2026-0245 with no fix). Decode only; AES/encoder off.
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["util", "bzip2", "ppmd"] }
 # zstd (.zst/.tar.zst): pure-Rust decoder, no libzstd/C compiler needed.
 ruzstd = "0.9"
 ureq = { version = "3", features = ["rustls"] }
-roaring = "0.11.5"
+roaring = "0.12"
 # PNG only (logo decode check): keep the tree lean, no extra codecs.
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
 tempfile = "3"
+# XZ encoder only for test fixtures.
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz", "encoder"] }
 # Tests build .7z fixtures on the fly (encoder only in test builds).
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["util", "compress"] }
 
@@ -65,4 +69,5 @@ codegen-units = 1
 strip = true
 
 [build-dependencies]
-winres = "0.1.12"
+# winresource: maintained fork of winres (unmaintained since 2019).
+winresource = { version = "0.1", default-features = false }
