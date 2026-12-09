@@ -112,6 +112,10 @@ impl AsisLogApp {
         // ---- status bawah: grup ringkas, gulir mendatar bila sempit ----
         // Tinggi mengikuti zoom agar proporsional dengan teks.
         let mut show_results = false;
+        let mut reset_size = false;
+        // Text size chip: only when font/zoom differs from the defaults,
+        // so the way back to 100% is always one click away.
+        let size_chip = self.text_size_changed().then(|| (self.text_size_pct(), self.log_font));
         egui::Panel::bottom("status")
             .exact_size((26.0 * self.zoom).round().clamp(22.0, 40.0))
             .show(root, |ui| {
@@ -153,6 +157,16 @@ impl AsisLogApp {
                             ui.separator();
                             ui.label(tab.doc.encoding().label());
                             ui.separator();
+                            if let Some((pct, pt)) = size_chip {
+                                if ui
+                                    .button(lang.f2("Teks {}% ({} pt) · Reset 100%", pct, pt as u32))
+                                    .on_hover_text(lang.tr("Kembalikan font log ke 14 pt dan zoom ke 100% (Ctrl+0)"))
+                                    .clicked()
+                                {
+                                    reset_size = true;
+                                }
+                                ui.separator();
+                            }
                             let cari = lang.f1("Cari: {} hasil", format_count(tab.doc.hits.len() as u64));
                             if self.results_hidden && !self.split_view {
                                 // Panel hidden: this chip brings it back.
@@ -182,6 +196,9 @@ impl AsisLogApp {
 
         if show_results {
             self.toggle_results_hidden();
+        }
+        if reset_size {
+            self.reset_text_size(ctx);
         }
         // ---- hasil pencarian: header ramping, collapsible, dual-pane ----
         // Tertutup = tepat 28px (header saja) agar viewport log lega;

@@ -158,10 +158,17 @@ impl AsisLogApp {
             let page = if wrap_on { tab.wrap_fit.clamp(1, visible) } else { visible };
             // Keyboard atas/bawah PgUp/PgDn + wrap/selection/quickfind keys.
             // (QuickFind open but unfocused: arrows still scroll the log.)
-            if !field_focused && !dialog_open {
+            // Selection keys + copy are gated ONLY on a focused text field
+            // (which owns arrows / Ctrl+C itself). The broader gate below
+            // also trips on any focused non-text widget (font DragValue,
+            // a button reached by Tab) or the non-modal search HUD, which
+            // silently swallowed Ctrl+C after blocking lines.
+            let text_focus = ctx.text_edit_focused();
+            let mut shift_sel = false;
+            if !text_focus {
                 // Shift+Up/Down (1 baris) / Shift+PgUp/PgDn (1 layar): blok
                 // baris dari baris aktif, untuk disalin (Ctrl+C).
-                let (shift_sel, kd, ku, kpd, kpu) = ctx.input(|i| {
+                let (ss, kd, ku, kpd, kpu) = ctx.input(|i| {
                     (
                         i.modifiers.shift && !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command,
                         i.key_pressed(egui::Key::ArrowDown),
@@ -170,7 +177,7 @@ impl AsisLogApp {
                         i.key_pressed(egui::Key::PageUp),
                     )
                 });
-                if shift_sel && (kd || ku || kpd || kpu) {
+                if ss && (kd || ku || kpd || kpu) {
                     let delta: i64 = if kd {
                         1
                     } else if ku {
@@ -182,6 +189,25 @@ impl AsisLogApp {
                     };
                     tab.sel_extend_rows(delta, page);
                 }
+                shift_sel = ss;
+                // P0-2: Ctrl+C / Ctrl+Insert / Ctrl+X salin seleksi.
+                // egui-winit turns plain Ctrl+C into `Event::Copy` (no
+                // Key::C) but ONLY when Ctrl is the sole modifier: with
+                // Shift still held right after Shift+panah / Shift+klik it
+                // sends Key::C + Ctrl+Shift instead, which used to be
+                // rejected here -> "sudah diblok tapi tidak bisa dicopy".
+                let ctrl_copy = ctx.input(|i| {
+                    i.events.iter().any(|e| matches!(e, egui::Event::Copy | egui::Event::Cut))
+                        || ((i.modifiers.ctrl || i.modifiers.command)
+                            && !i.modifiers.alt
+                            && (i.key_pressed(egui::Key::C) || i.key_pressed(egui::Key::Insert)))
+                });
+                // No block: copy the current line (sel_copy_text fallback).
+                if ctrl_copy {
+                    copy_sel = true;
+                }
+            }
+            if !field_focused && !dialog_open {
                 if !shift_sel && ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
                     tab.top_row = (tab.top_row + 1).min(total_rows.saturating_sub(1));
                     if tab.doc.follow && tab.top_row + visible >= total_rows.saturating_sub(2) {
@@ -232,20 +258,6 @@ impl AsisLogApp {
                 // Escape menghapus seleksi bila ada.
                 if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && tab.sel_has_any() {
                     clear_sel = true;
-                }
-                // P0-2: Ctrl+C / Ctrl+Insert / Ctrl+X salin seleksi.
-                // egui-winit turns these into `Event::Copy` / `Event::Cut`
-                // and never reports Key::C as pressed — listening only for
-                // the key meant Ctrl+C silently did nothing in the real app.
-                let ctrl_copy = ctx.input(|i| {
-                    i.events.iter().any(|e| matches!(e, egui::Event::Copy | egui::Event::Cut))
-                        || (i.modifiers.ctrl
-                            && !i.modifiers.shift
-                            && !i.modifiers.alt
-                            && (i.key_pressed(egui::Key::C) || i.key_pressed(egui::Key::Insert)))
-                });
-                if ctrl_copy && tab.sel_has_any() {
-                    copy_sel = true;
                 }
                 // P0-5: `/` (forward) / `?` (Shift+/) buka quickfind.
                 let slash = ctx.input(|i| {
@@ -2762,5 +2774,62 @@ mod tests {
         ctrl_j(&mut h);
         assert_eq!(h.app.results_hidden, hidden0);
         assert!(!h.app.results_min, "showing the panel also un-minimizes it");
+    }
+
+    /// Regression ("sudah diblok tapi tidak bisa Ctrl+C"): with Shift still
+    /// held after Shift+panah, egui-winit does NOT emit `Event::Copy` (only
+    /// for Ctrl alone) but a plain Key::C with Ctrl+Shift. That must copy.
+    #[test]
+    fn headless_ctrl_c_with_shift_still_held_copies_block() {
+        let mut h = Harness::open(500);
+        h.hover_list();
+        h.click_line();
+        let a = h.app.tabs[0].sel_anchor.unwrap();
+        let cs = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
+        h.frame_events(vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+            key_ev(egui::Key::ArrowDown, egui::Modifiers::SHIFT),
+        ]);
+        h.frame_events(vec![key_ev(egui::Key::ArrowDown, egui::Modifiers::SHIFT)]);
+        assert_eq!(h.app.tabs[0].sel_range(), Some((a, a + 2)));
+        let raw = egui::RawInput {
+            screen_rect: Some(Harness::screen()),
+            events: vec![egui::Event::ModifiersChanged(cs), key_ev(egui::Key::C, cs)],
+            ..Default::default()
+        };
+        let mut out = h.ctx.run_ui(raw, |ui| {
+            let c = ui.ctx().clone();
+            eframe::App::logic(&mut h.app, &c, &mut h.frame);
+            eframe::App::ui(&mut h.app, ui, &mut h.frame)
+        });
+        out.textures_delta.clear();
+        let copied = out.platform_output.commands.into_iter().find_map(|c| match c {
+            egui::OutputCommand::CopyText(s) => Some(s),
+            _ => None,
+        });
+        assert_eq!(copied.expect("Ctrl+Shift+C copies").split('\n').count(), 3);
+    }
+
+    /// After Ctrl+wheel, one action brings log font AND zoom back to 100%.
+    #[test]
+    fn headless_ctrl_0_resets_text_size_to_default() {
+        let mut h = Harness::open(500);
+        h.hover_list();
+        let ctx = h.ctx.clone();
+        h.app.set_log_font(&ctx, 20.0);
+        h.app.bump_zoom(&ctx, 1.3);
+        assert!(h.app.text_size_changed());
+        assert!(h.app.text_size_pct() > 100);
+        h.frame_events(vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::CTRL),
+            key_ev(egui::Key::Num0, egui::Modifiers::CTRL),
+        ]);
+        h.frame_events(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        assert_eq!(h.app.log_font, 14.0);
+        assert_eq!(h.app.zoom, 1.0);
+        assert!(!h.app.text_size_changed());
+        assert_eq!(h.app.text_size_pct(), 100);
+        let mono = h.ctx.global_style().text_styles[&egui::TextStyle::Monospace].size;
+        assert!((mono - 14.0).abs() < 0.01);
     }
 }

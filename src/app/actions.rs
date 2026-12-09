@@ -447,7 +447,8 @@ impl AsisLogApp {
         } else if go_zoom_out {
             self.bump_zoom(ctx, self.zoom - 0.1);
         } else if go_zoom_reset {
-            self.bump_zoom(ctx, 1.0);
+            // Ctrl+0 = everything back to 100% (UI zoom + log font).
+            self.reset_text_size(ctx);
         }
         // Label warna 1-9 dari query aktif (bukan saat mengetik).
         if !typing && !ctrl && !alt {

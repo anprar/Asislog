@@ -476,7 +476,32 @@ impl AsisLogApp {
             t.wrap_rows_cache.clear();
         }
         self.cfg_dirty = true;
-        let msg = self.lang.f1("Ukuran font log: {} pt", v as u32);
+        let msg = self.lang.f1("Ukuran font log: {} pt (Ctrl+0 = kembali ke 100%)", v as u32);
+        self.notify(msg);
+    }
+
+    /// Text size relative to the defaults (log font 14 pt x UI zoom 100%),
+    /// in percent: what the status-bar reset chip shows.
+    pub(crate) fn text_size_pct(&self) -> u32 {
+        (self.log_font * self.zoom / Self::LOG_FONT_DEFAULT * 100.0).round() as u32
+    }
+
+    /// True when log font or UI zoom differs from the defaults.
+    pub(crate) fn text_size_changed(&self) -> bool {
+        self.log_font != Self::LOG_FONT_DEFAULT || (self.zoom - 1.0).abs() > 0.001
+    }
+
+    /// Ctrl+0 / status chip / menu: log font 14 pt AND UI zoom 100% in one
+    /// go, so nobody has to hunt for the original size.
+    pub(crate) fn reset_text_size(&mut self, ctx: &egui::Context) {
+        self.log_font = Self::LOG_FONT_DEFAULT;
+        self.zoom = 1.0;
+        Self::apply_zoom(ctx, self.zoom, self.log_font);
+        for t in &mut self.tabs {
+            t.wrap_rows_cache.clear();
+        }
+        self.cfg_dirty = true;
+        let msg = self.lang.tr("Ukuran teks kembali ke bawaan (100%).").to_string();
         self.notify(msg);
     }
 

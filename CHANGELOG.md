@@ -8,6 +8,27 @@ numbers in BENCHMARK.md.
 
 Performance + responsiveness pass (P0) and a more capable SQL panel.
 
+### Follow-up 10: Ctrl+C after Shift blocking, one-click size reset
+
+Fixed
+
+- Block made with Shift+panah / Shift+klik could not be copied: egui-winit
+  emits `Event::Copy` only when Ctrl is the SOLE modifier, so with Shift
+  still held it sends Key::C + Ctrl+Shift, which the fallback rejected.
+  Ctrl+C now copies with Shift held. Copy and Shift-selection keys are
+  gated only on a focused TEXT field (any focused widget, e.g. the font
+  size box, or the full-screen search HUD used to swallow them). Ctrl+C
+  with no block copies the current line. Regression test fails on the
+  old code.
+
+Added
+
+- Back to default size in one click: a status-bar button "Teks N% (x pt)
+  · Reset 100%" appears whenever log font or UI zoom differs from the
+  defaults; Ctrl+0, the menu button "Bawaan (100%)" and the palette reset
+  BOTH log font (14 pt) and zoom (100%). The Ctrl+wheel status message
+  mentions Ctrl+0.
+
 ### Follow-up 9: selection keys, search indicator, results panel, log font
 
 Fixed

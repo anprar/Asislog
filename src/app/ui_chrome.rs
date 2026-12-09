@@ -487,6 +487,7 @@ impl AsisLogApp {
                     // Ukuran font teks log (terpisah dari zoom UI Ctrl+=/-).
                     ui.label(lang.tr("Ukuran font log:"));
                     let mut font_to: Option<f32> = None;
+                    let mut reset_size = false;
                     ui.horizontal(|ui| {
                         if ui.small_button(" − ").on_hover_text(lang.tr("Perkecil font log (Ctrl+Scroll ke bawah)")).clicked() {
                             font_to = Some(self.log_font - 1.0);
@@ -504,13 +505,20 @@ impl AsisLogApp {
                         if ui.small_button(" + ").on_hover_text(lang.tr("Perbesar font log (Ctrl+Scroll ke atas)")).clicked() {
                             font_to = Some(self.log_font + 1.0);
                         }
-                        if ui.small_button(lang.tr("Reset")).on_hover_text(lang.tr("Kembalikan ukuran font log ke 14 pt")).clicked() {
-                            font_to = Some(Self::LOG_FONT_DEFAULT);
+                        if ui
+                            .add_enabled(self.text_size_changed(), egui::Button::new(lang.tr("Bawaan (100%)")).small())
+                            .on_hover_text(lang.tr("Kembalikan font log ke 14 pt dan zoom ke 100% (Ctrl+0)"))
+                            .clicked()
+                        {
+                            reset_size = true;
                         }
                     });
-                    ui.weak(lang.tr("Tip: Ctrl + scroll mouse di atas log"));
+                    ui.weak(lang.tr("Tip: Ctrl + scroll mouse di atas log · Ctrl+0 = bawaan"));
                     if let Some(v) = font_to {
                         self.set_log_font(ctx, v);
+                    }
+                    if reset_size {
+                        self.reset_text_size(ctx);
                     }
                     ui.separator();
                     ui.label(lang.tr("Panel hasil:"));
