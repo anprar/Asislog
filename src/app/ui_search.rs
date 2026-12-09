@@ -403,7 +403,9 @@ impl AsisLogApp {
         egui::Window::new(lang.tr("Pencarian (Layar Penuh)"))
             .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::RIGHT_TOP, [-20.0, 36.0])
+            // Left of the strip + scrollbar (~56 px): the HUD used to cover
+            // the scrollbar's top arrow and thumb.
+            .anchor(egui::Align2::RIGHT_TOP, [-64.0, 36.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let re = ui.add(

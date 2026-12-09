@@ -44,7 +44,9 @@ impl AsisLogApp {
             || self.paste_open
             || self.scratch.open
             || self.palette_open
-            || self.zen_search_open
+            // The full-screen search HUD is NOT modal: searching must not
+            // freeze the log (wheel / arrows / F3 keep working while it is
+            // open; typing in its field is guarded by the focus check).
             || self.options_open
             || self.confirm.is_some()
             || self.global_error.is_some()

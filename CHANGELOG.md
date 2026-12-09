@@ -8,6 +8,32 @@ numbers in BENCHMARK.md.
 
 Performance + responsiveness pass (P0) and a more capable SQL panel.
 
+### Follow-up 12: big blocks (no more 16 MB wall), scrolling while searching
+
+Verified in the real window: 600k-line / 70 MB block copied to the
+Windows clipboard in < 1 s; 342 MB block -> clear message, Ctrl+S saves
+it (byte-identical to the source); wheel scrolls with the full-screen
+search HUD open and focused.
+
+Fixed
+
+- "Pilihan melebihi 16 MB": the clipboard cap is now 256 MB and copying
+  reads each contiguous range as ONE byte span + one decode (per-line
+  lookups re-scanned from the nearest checkpoint, so big blocks were
+  slow). The 5-million-line guards are gone. Over the cap the status
+  says the size and points to Ctrl+S.
+- Layar Penuh + Ctrl+F froze the mouse wheel: the search HUD counted as
+  a modal dialog, and the wheel was also blocked whenever a text field
+  had focus. The HUD is non-modal now (wheel, arrows, F3 keep working;
+  typing stays in its field) and the wheel ignores keyboard focus. The
+  HUD moved left so it no longer covers the scrollbar.
+
+Added
+
+- "Simpan seleksi ke file…" (Ctrl+S, Salin menu, right-click menu): no
+  size cap. Small selections are written exactly as Ctrl+C copies them;
+  big ones stream the original bytes of the selected (visible) lines.
+
 ### Follow-up 11: copying a block during a search (verified in the real window)
 
 Verified end-to-end on the real Windows window (injected mouse/keyboard,

@@ -151,7 +151,7 @@ impl TabState {
     pub(crate) fn sel_line_count(&self) -> u64 {
         self.sel_all_ranges()
             .iter()
-            .map(|&(lo, hi)| match self.view_lines_in(lo, hi, 5_000_001) {
+            .map(|&(lo, hi)| match self.view_lines_in(lo, hi, 50_000_000) {
                 Some(v) => v.len() as u64,
                 None => hi - lo + 1,
             })
@@ -183,20 +183,82 @@ impl TabState {
         None
     }
 
-    /// Text of the given lines joined by '\n' (16 MB cap).
+    /// Visible line runs: consecutive line numbers merged into (lo, hi).
+    fn runs_of(lines: &[u64]) -> Vec<(u64, u64)> {
+        let mut runs: Vec<(u64, u64)> = Vec::new();
+        for &l in lines {
+            match runs.last_mut() {
+                Some(r) if r.1 + 1 == l => r.1 = l,
+                _ => runs.push((l, l)),
+            }
+        }
+        runs
+    }
+
+    /// Text of the given lines joined by '\n' (clipboard cap). Consecutive
+    /// lines are read as one span (fast for big filtered blocks).
     fn join_lines(&mut self, lines: &[u64]) -> Result<String, String> {
         let mut out = String::new();
-        for (i, &ln) in lines.iter().enumerate() {
-            if i > 0 {
+        for (lo, hi) in Self::runs_of(lines) {
+            let mut t = self.doc.copy_range_text(lo, hi)?;
+            if t.ends_with('\n') {
+                t.pop();
+            }
+            if !out.is_empty() {
                 out.push('\n');
             }
-            let t = self.doc.get_line_text(ln).ok_or_else(|| String::from("Baris di luar jangkauan."))?;
             out.push_str(&t);
             if out.len() > crate::engine::COPY_CAP_BYTES {
-                return Err(String::from("Pilihan melebihi 16 MB."));
+                return Err(crate::engine::copy_cap_msg(out.len() as u64));
             }
         }
         Ok(out)
+    }
+
+    /// Line ranges the selection covers AS SHOWN: visible runs in a
+    /// filtered view, the raw ranges otherwise; the current line when
+    /// nothing is blocked.
+    pub(crate) fn sel_line_runs(&self) -> Vec<(u64, u64)> {
+        let ranges = self.sel_all_ranges();
+        if ranges.is_empty() {
+            let ln = self.sel_portion.map(|p| p.0).unwrap_or(self.selected_line).max(1);
+            return vec![(ln, ln)];
+        }
+        let mut out = Vec::new();
+        for (lo, hi) in ranges {
+            match self.view_lines_in(lo, hi, 50_000_000) {
+                Some(v) => out.extend(Self::runs_of(&v)),
+                None => out.push((lo, hi)),
+            }
+        }
+        out
+    }
+
+    /// "Simpan seleksi ke file…" (Ctrl+S): no clipboard cap. Small
+    /// selections are written exactly as Ctrl+C would copy them (partial
+    /// first/last line, UTF-8); big ones stream the ORIGINAL bytes of the
+    /// selected whole lines. Returns (lines, bytes).
+    pub(crate) fn sel_save_to_file(&mut self, path: &std::path::Path) -> Result<(u64, u64), String> {
+        use std::io::Write;
+        let runs = self.sel_line_runs();
+        let lines: u64 = runs.iter().map(|(lo, hi)| hi - lo + 1).sum();
+        let f = std::fs::File::create(path).map_err(|e| format!("Gagal membuat file ekspor: {}", e))?;
+        let mut w = std::io::BufWriter::with_capacity(1 << 20, f);
+        let mut bytes = 0u64;
+        match self.sel_copy_text() {
+            Ok(text) => {
+                w.write_all(text.as_bytes()).map_err(|e| format!("Gagal menulis ekspor: {}", e))?;
+                w.write_all(b"\n").map_err(|e| format!("Gagal menulis ekspor: {}", e))?;
+                bytes = text.len() as u64 + 1;
+            }
+            Err(_) => {
+                for (lo, hi) in runs {
+                    bytes += self.doc.write_range_raw(&mut w, lo, hi)?;
+                }
+            }
+        }
+        w.flush().map_err(|e| format!("Gagal menulis ekspor: {}", e))?;
+        Ok((lines, bytes))
     }
 
     /// Baris terpilih (seleksi berisi baris)?
@@ -394,61 +456,54 @@ impl TabState {
         }
         // Filtered view ("Hanya cocok" / filter / marks): copy exactly the
         // blocked rows that are visible, whole lines, nothing hidden.
-        if self.sel_portion.is_none() && self.sel_has_any() {
+        if self.sel_has_any() {
             let ranges = self.sel_all_ranges();
             let mut lines: Vec<u64> = Vec::new();
             let mut filtered = false;
             for &(lo, hi) in &ranges {
-                if let Some(v) = self.view_lines_in(lo, hi, 5_000_001) {
+                if let Some(v) = self.view_lines_in(lo, hi, 50_000_000) {
                     filtered = true;
                     lines.extend(v);
                 } else {
                     break;
-                }
-                if lines.len() > 5_000_000 {
-                    return Err(String::from("Pilihan melebihi 16 MB."));
                 }
             }
             if filtered {
                 return self.join_lines(&lines);
             }
         }
-        // Editor-style multi-line drag: partial first/last line.
+        // Editor-style multi-line drag: partial first/last line. The block
+        // is read as ONE span, then the first/last line are trimmed.
         if let (Some((ca, cb)), Some(a), Some(b), true) =
             (self.sel_cols, self.sel_anchor, self.sel_active, self.sel_extra.is_empty())
             && a != b {
                 let ((lo, lo_c), (hi, hi_c)) = if a < b { ((a, ca), (b, cb)) } else { ((b, cb), (a, ca)) };
-                if hi - lo > 5_000_000 {
-                    return Err(String::from("Pilihan melebihi 16 MB."));
+                let mut all = self.doc.copy_range_text(lo, hi)?;
+                if all.ends_with('\n') {
+                    all.pop();
                 }
-                let mut out = String::new();
-                for ln in lo..=hi {
-                    let text = self.doc.get_line_text(ln).ok_or_else(|| String::from("Baris di luar jangkauan."))?;
-                    let piece: String = if ln == lo {
-                        text.chars().skip(lo_c as usize).collect()
-                    } else if ln == hi {
-                        text.chars().take(hi_c as usize).collect()
-                    } else {
-                        text
-                    };
-                    if ln > lo {
-                        out.push('\n');
-                    }
-                    out.push_str(&piece);
-                    if out.len() > crate::engine::COPY_CAP_BYTES {
-                        return Err(String::from("Pilihan melebihi 16 MB."));
-                    }
+                let first_end = all.find('\n').unwrap_or(all.len());
+                let last_start = all.rfind('\n').map(|i| i + 1).unwrap_or(0);
+                let first: String = all[..first_end].chars().skip(lo_c as usize).collect();
+                let last: String = all[last_start..].chars().take(hi_c as usize).collect();
+                let mut out = String::with_capacity(all.len());
+                out.push_str(&first);
+                if first_end < last_start {
+                    out.push_str(&all[first_end..last_start]);
+                } else {
+                    out.push('\n');
                 }
+                out.push_str(&last);
                 return Ok(out);
             }
         let ranges = self.sel_all_ranges();
         if ranges.is_empty() {
-            // Fallback: baris aktif.
-            return self.doc.copy_range_text(self.selected_line, self.selected_line);
-        }
-        let total: u64 = ranges.iter().map(|(lo, hi)| hi - lo + 1).sum();
-        if total > 5_000_000 {
-            return Err(String::from("Pilihan melebihi 16 MB."));
+            // Fallback: baris aktif (no trailing newline, like a block).
+            let mut s = self.doc.copy_range_text(self.selected_line, self.selected_line)?;
+            if s.ends_with('\n') {
+                s.pop();
+            }
+            return Ok(s);
         }
         if ranges.len() == 1 {
             // No trailing newline: pasting a blocked line must not add an
@@ -465,8 +520,8 @@ impl TabState {
                 out.push('\n');
             }
             out.push_str(&self.doc.copy_range_text(*lo, *hi)?);
-            if out.len() > 16 * 1024 * 1024 {
-                return Err(String::from("Pilihan melebihi 16 MB."));
+            if out.len() > crate::engine::COPY_CAP_BYTES {
+                return Err(crate::engine::copy_cap_msg(out.len() as u64));
             }
         }
         Ok(out)

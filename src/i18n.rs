@@ -348,6 +348,10 @@ impl Lang {
 /// queries) left-to-right. ORDER MATTERS: longer shapes before their
 /// prefixes (locked by test).
 const TEMPLATE_PAIRS: &[(&str, &str)] = &[
+    (
+        "Pilihan {} melebihi batas salin {}. Gunakan “Simpan seleksi ke file…” (Ctrl+S).",
+        "Selection {} exceeds the {} copy limit. Use “Save selection to file…” (Ctrl+S).",
+    ),
     ("Dari {}: {} ({} entri)", "From {}: {} ({} entries)"),
     ("Dari {}: {}", "From {}: {}"),
     ("Filter: {} baris cocok (+{} baru).", "Filter: {} lines match (+{} new)."),

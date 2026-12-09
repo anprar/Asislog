@@ -42,8 +42,20 @@ pub use sqlcols::{parse_sql_cols, SqlCols};
 pub use top_n::{top_errors, top_sessions, TopItem};
 pub use wideline::WideLineReader;
 
-/// Max bytes allowed through clipboard (16 MB per spec).
-pub const COPY_CAP_BYTES: usize = 16 * 1024 * 1024;
+/// Max bytes allowed through the clipboard. Was 16 MB, which users hit
+/// with ordinary blocks; Windows' clipboard holds this fine (the copy is
+/// one contiguous read + decode, not per line). Bigger blocks: "Simpan
+/// seleksi ke file…" (Ctrl+S) streams without a cap.
+pub const COPY_CAP_BYTES: usize = 256 * 1024 * 1024;
+
+/// Status text when a selection is over the clipboard cap (with size).
+pub fn copy_cap_msg(bytes: u64) -> String {
+    format!(
+        "Pilihan {} melebihi batas salin {}. Gunakan “Simpan seleksi ke file…” (Ctrl+S).",
+        format_size(bytes),
+        format_size(COPY_CAP_BYTES as u64)
+    )
+}
 /// Decoded-line LRU capacity.
 pub const CACHE_CAP: usize = 2000;
 /// Display decode budget per line (viewport/results/labels). Giant
@@ -850,29 +862,58 @@ impl Doc {
         if line_start > line_end {
             return Err(String::from("Rentang baris tidak valid."));
         }
-        let mut out = String::new();
-        let mut bytes = 0usize;
-        for ln in line_start..=line_end {
-            let t = self
-                .get_line_text(ln)
-                .ok_or_else(|| String::from("Baris di luar jangkauan."))?;
-            let add = t.len() + 1; // + newline
-            if bytes + add > COPY_CAP_BYTES {
-                return Err(String::from(
-                    "Pilihan melebihi 16 MB. Gunakan “Simpan ke file…” untuk mengekspor.",
-                ));
-            }
-            out.push_str(&t);
-            out.push('\n');
-            bytes += add;
-            // Safety: avoid huge loop on bogus ranges.
-            if ln - line_start > 5_000_000 {
-                return Err(String::from(
-                    "Pilihan melebihi 16 MB. Gunakan “Simpan ke file…” untuk mengekspor.",
-                ));
+        // One contiguous byte span + one decode. Per-line lookups re-scan
+        // from the nearest checkpoint each time, so a 1M-line block took
+        // seconds-to-minutes; the span is read once.
+        let (s, e) = self
+            .lines_byte_span(line_start, line_end)
+            .ok_or_else(|| String::from("Baris di luar jangkauan."))?;
+        if e - s > COPY_CAP_BYTES as u64 {
+            return Err(copy_cap_msg(e - s));
+        }
+        let raw = self.read_range(s, e);
+        let mut t = decode::decode_bytes(&raw, self.encoding());
+        drop(raw);
+        if t.contains('\r') {
+            t = t.replace("\r\n", "\n");
+            if t.ends_with('\r') {
+                t.pop();
             }
         }
-        Ok(out)
+        t.push('\n');
+        Ok(t)
+    }
+
+    /// Byte span [start, end) of lines `lo..=hi` (end excludes the last
+    /// line's newline). None while those lines are not indexed yet.
+    pub fn lines_byte_span(&self, lo: u64, hi: u64) -> Option<(u64, u64)> {
+        let (s, _) = self.line_byte_range(lo)?;
+        let (_, e) = if hi == lo { self.line_byte_range(lo)? } else { self.line_byte_range(hi)? };
+        Some((s, e.max(s)))
+    }
+
+    /// Write lines `lo..=hi` to `w` as the ORIGINAL bytes (no decode, no
+    /// cap) plus a trailing newline. Returns bytes written.
+    pub fn write_range_raw(&self, w: &mut impl std::io::Write, lo: u64, hi: u64) -> Result<u64, String> {
+        let (s, e) = self
+            .lines_byte_span(lo, hi)
+            .ok_or_else(|| String::from("Baris di luar jangkauan."))?;
+        // 64 MiB chunks: paged (follow) docs read through a buffer.
+        let mut pos = s;
+        while pos < e {
+            let end = (pos + 64 * 1024 * 1024).min(e);
+            let chunk = self.read_range(pos, end);
+            w.write_all(&chunk).map_err(|e| format!("Gagal menulis ekspor: {}", e))?;
+            pos = end;
+        }
+        // Newline in the file's own encoding (UTF-16 = 2 bytes).
+        let nl: &[u8] = match self.encoding() {
+            decode::Encoding::Utf16Le => &[0x0A, 0x00],
+            decode::Encoding::Utf16Be => &[0x00, 0x0A],
+            _ => b"\n",
+        };
+        w.write_all(nl).map_err(|e| format!("Gagal menulis ekspor: {}", e))?;
+        Ok(e - s + nl.len() as u64)
     }
 
     /// Stream hits (+ context) to a new file. Never rewrites source.

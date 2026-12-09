@@ -800,3 +800,7 @@ Salin baris yang diblok (klik, Shift+klik / Shift+panah / drag)	Copy the blocked
 Blok SQL	SQL blocks
 Pilih semua (Ctrl+A)	Select all (Ctrl+A)
 Batalkan seleksi (Esc)	Clear selection (Esc)
+Simpan seleksi ke file…	Save selection to file…
+Simpan seleksi ke file… (Ctrl+S)	Save selection to file… (Ctrl+S)
+Tanpa batas ukuran — untuk blok yang terlalu besar untuk papan klip	No size limit — for blocks too big for the clipboard
+Seleksi disimpan: {} baris ({}) ke {}.	Selection saved: {} lines ({}) to {}.

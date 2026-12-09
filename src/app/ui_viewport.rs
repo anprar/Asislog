@@ -29,6 +29,7 @@ impl AsisLogApp {
             !btn_focused && self.scut_pressed(ctx, "page_down", true, typing_vp, dialog_open);
         let go_page_up =
             !btn_focused && self.scut_pressed(ctx, "page_up", true, typing_vp, dialog_open);
+        let go_save_sel = self.scut_pressed(ctx, "save_selection", true, typing_vp, dialog_open);
         let mut cfg_dirty_after = false;
         let session_after = false;
         // Ctrl+wheel over the log = log font size (applied after the tab
@@ -126,7 +127,10 @@ impl AsisLogApp {
                     FONT_WHEEL_ACC.with(|a| a.set(acc - steps * 40.0));
                     font_step = steps as i32;
                 }
-            } else if !field_focused && !dialog_open && !self.palette_open && mouse_in_viewport {
+            } else if !dialog_open && !self.palette_open && mouse_in_viewport {
+                // (No `field_focused` gate: the wheel is not keyboard input.
+                // Typing in Cari / the HUD and then scrolling the log is
+                // the normal "search, keep reading" flow.)
                 // Geser mendatar: wheel horizontal (trackpad) atau Shift+wheel.
                 // Hanya berguna saat Lipat mati (baris panjang).
                 if !wrap_on {
@@ -291,6 +295,9 @@ impl AsisLogApp {
             }
             if copy_sel {
                 copy_selection(tab, ctx, lang);
+            }
+            if go_save_sel {
+                save_selection_dialog(tab, lang);
             }
             if qf_open_new && !tab.qf_open {
                 tab.qf_open = true;
@@ -882,6 +889,15 @@ impl AsisLogApp {
                         copy_selection(tab, ctx, lang);
                         ui.close();
                     }
+                    if ui
+                        .button(lang.tr("Simpan seleksi ke file… (Ctrl+S)"))
+                        .on_hover_text(lang.tr("Tanpa batas ukuran — untuk blok yang terlalu besar untuk papan klip"))
+                        .clicked()
+                    {
+                        ui.close();
+                        save_selection_dialog(tab, lang);
+                    }
+                    ui.separator();
                     if ui.button(lang.tr("Salin baris ini")).clicked() {
                         match tab.doc.copy_range_text(tab.selected_line, tab.selected_line) {
                             Ok(s) => {
@@ -1219,6 +1235,24 @@ fn copy_selection(tab: &mut crate::app::tab::TabState, ctx: &egui::Context, lang
     }
 }
 
+/// Ctrl+S / menu: save the selection (no clipboard cap) via a file dialog.
+fn save_selection_dialog(tab: &mut crate::app::tab::TabState, lang: crate::i18n::Lang) {
+    let Some(p) = rfd::FileDialog::new().set_file_name("asislog-seleksi.txt").save_file() else {
+        return;
+    };
+    match tab.sel_save_to_file(&p) {
+        Ok((n, bytes)) => {
+            tab.doc.status = lang.f3(
+                "Seleksi disimpan: {} baris ({}) ke {}.",
+                format_count(n),
+                format_size(bytes),
+                p.display(),
+            );
+        }
+        Err(e) => tab.doc.status = lang.tr_status(&e),
+    }
+}
+
 /// Render daftar baris vertikal di dalam viewport (dipakai wrap & geser).
 /// P0-2: klik = seleksi, drag = rentang, double-click = pilih kata;
 /// P1-12: baris di luar cakupan pencarian dirender redup.
@@ -1509,6 +1543,10 @@ fn vertical_rows(
                         Err(e) => tab.doc.status = lang.tr_status(&e),
                     }
                     ui.close();
+                }
+                if ui.button(lang.tr("Simpan seleksi ke file… (Ctrl+S)")).clicked() {
+                    ui.close();
+                    save_selection_dialog(tab, lang);
                 }
                 ui.separator();
                 if ui.button(lang.tr("Pilih semua (Ctrl+A)")).clicked() {
@@ -2937,5 +2975,99 @@ mod tests {
         let lines: Vec<&str> = copied.split('\n').collect();
         assert_eq!(lines.len(), 3, "only the 3 visible hit rows: {:?}", lines);
         assert!(lines[0].contains("id=00004") && lines[1].contains("id=00899") && lines[2].contains("id=02499"));
+    }
+
+    fn wheel_down(h: &mut Harness) {
+        h.frame_events(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -120.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::default(),
+        }]);
+    }
+
+    /// Regression ("full screen + Ctrl+F -> scroll mouse mati"): the
+    /// search HUD was treated as a modal dialog, so the wheel froze.
+    #[test]
+    fn headless_wheel_scrolls_with_fullscreen_search_hud_open() {
+        let mut h = Harness::open(5000);
+        h.app.zen_mode = true;
+        h.frame_events(vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::CTRL),
+            key_ev(egui::Key::F, egui::Modifiers::CTRL),
+        ]);
+        h.frame_events(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        assert!(h.app.zen_search_open, "Ctrl+F opens the HUD");
+        for _ in 0..4 {
+            h.frame_no_input();
+        }
+        assert!(h.ctx.text_edit_focused(), "HUD field focused after Ctrl+F");
+        h.hover_list();
+        wheel_down(&mut h);
+        assert!(h.app.tabs[0].top_row > 0, "wheel must scroll the log while the HUD is open and focused");
+    }
+
+    /// Typing in the normal Cari field and then wheeling over the log
+    /// scrolls it (the wheel is not keyboard input).
+    #[test]
+    fn headless_wheel_scrolls_while_search_field_focused() {
+        let mut h = Harness::open(5000);
+        h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("cari")));
+        h.frame_no_input();
+        h.frame_no_input();
+        assert!(h.ctx.text_edit_focused(), "precondition: Cari focused");
+        h.hover_list();
+        wheel_down(&mut h);
+        assert!(h.app.tabs[0].top_row > 0);
+    }
+
+    /// Regression ("Pilihan melebihi 16 MB"): a ~20 MB block copies now.
+    #[test]
+    fn headless_copy_block_over_16mb() {
+        let pad = "x".repeat(90);
+        let mut h = Harness::open_with(220_000, &move |i| format!("{:06} {}", i, pad));
+        h.hover_list();
+        h.click_line();
+        h.frame_events(vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::CTRL),
+            key_ev(egui::Key::A, egui::Modifiers::CTRL),
+        ]);
+        h.frame_events(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        let t0 = std::time::Instant::now();
+        let copied = h.ctrl_c().expect("20 MB block copies");
+        assert!(copied.len() > 16 * 1024 * 1024, "len {}", copied.len());
+        assert_eq!(copied.split('\n').count(), 220_000);
+        assert!(copied.starts_with("000000 ") && copied.ends_with(&format!("219999 {}", "x".repeat(90))));
+        assert!(t0.elapsed().as_secs_f32() < 10.0, "bulk copy is fast: {:?}", t0.elapsed());
+    }
+
+    /// Ctrl+S path: the selection is saved to a file (no clipboard cap),
+    /// whole block and a filtered ("Hanya cocok") block.
+    #[test]
+    fn headless_save_selection_to_file() {
+        let mut h = Harness::open(500);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("sel.txt");
+        let t = &mut h.app.tabs[0];
+        t.sel_start(10, false);
+        t.sel_extend(14);
+        let (n, _) = t.sel_save_to_file(&p).unwrap();
+        assert_eq!(n, 5);
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(text.lines().count(), 5);
+        assert!(text.lines().next().unwrap().contains("id=00009"));
+        // Filtered view: only the visible rows.
+        t.doc.hits = [20u64, 300, 450]
+            .iter()
+            .map(|&line| crate::engine::search::Hit { line, byte: 0, col_start: 0, col_end: 4 })
+            .collect();
+        t.view_mode = crate::app::tab::ViewMode::Hits;
+        t.refresh_mode_map();
+        t.sel_start(20, false);
+        t.sel_extend(450);
+        let (n, _) = t.sel_save_to_file(&p).unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(std::fs::read_to_string(&p).unwrap().lines().count(), 3);
     }
 }
