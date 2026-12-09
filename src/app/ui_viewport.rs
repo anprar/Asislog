@@ -290,13 +290,7 @@ impl AsisLogApp {
                 tab.sel_clear();
             }
             if copy_sel {
-                match tab.sel_copy_text() {
-                    Ok(s) => {
-                        ctx.copy_text(s);
-                        tab.doc.status = lang.tr("Seleksi disalin ke papan klip.").to_string();
-                    }
-                    Err(e) => tab.doc.status = lang.tr_status(&e),
-                }
+                copy_selection(tab, ctx, lang);
             }
             if qf_open_new && !tab.qf_open {
                 tab.qf_open = true;
@@ -879,6 +873,15 @@ impl AsisLogApp {
                 }
                 ui.separator();
                 crate::ui::icons::menu_drop_down(ui, lang.tr("Salin"), |ui| {
+                    let n_sel = if tab.sel_has_any() { tab.sel_line_count().max(1) } else { 0 };
+                    if ui
+                        .add_enabled(n_sel > 0, egui::Button::new(lang.f1("Salin seleksi ({} baris) — Ctrl+C", format_count(n_sel))))
+                        .on_hover_text(lang.tr("Salin baris yang diblok (klik, Shift+klik / Shift+panah / drag)"))
+                        .clicked()
+                    {
+                        copy_selection(tab, ctx, lang);
+                        ui.close();
+                    }
                     if ui.button(lang.tr("Salin baris ini")).clicked() {
                         match tab.doc.copy_range_text(tab.selected_line, tab.selected_line) {
                             Ok(s) => {
@@ -919,7 +922,9 @@ impl AsisLogApp {
                         ui.close();
                     }
                 });
-                crate::ui::icons::menu_drop_down(ui, lang.tr("Salin blok"), |ui| {
+                // SQL / transaction / checkpoint blocks (NOT the line
+                // selection — the old "Salin blok" label read like it).
+                crate::ui::icons::menu_drop_down(ui, lang.tr("Blok SQL"), |ui| {
                     if ui.button(lang.tr("Salin blok SQL")).on_hover_text(lang.tr("Statement --INSERT-…/INSERT INTO… s.d. go")).clicked() {
                         copy_block(tab, ctx, 0);
                         ui.close();
@@ -1201,6 +1206,19 @@ fn resolve_drag_selection(
     tab.selected_line = t_line;
 }
 
+/// Copy the current selection (block / multi / portion; current line when
+/// nothing is blocked) and report how many lines went to the clipboard.
+fn copy_selection(tab: &mut crate::app::tab::TabState, ctx: &egui::Context, lang: crate::i18n::Lang) {
+    match tab.sel_copy_text() {
+        Ok(s) => {
+            let n = s.split('\n').count() as u64;
+            ctx.copy_text(s);
+            tab.doc.status = lang.f1("{} baris disalin ke papan klip.", format_count(n));
+        }
+        Err(e) => tab.doc.status = lang.tr_status(&e),
+    }
+}
+
 /// Render daftar baris vertikal di dalam viewport (dipakai wrap & geser).
 /// P0-2: klik = seleksi, drag = rentang, double-click = pilih kata;
 /// P1-12: baris di luar cakupan pencarian dirender redup.
@@ -1270,17 +1288,20 @@ fn vertical_rows(
             } else {
                 None
             };
-            let is_sel = !is_current && !has_portion && (ln == tab.selected_line || in_sel);
+            let is_sel = !has_portion && (in_sel || (!is_current && ln == tab.selected_line));
             // A selected (blocked) line paints the SAME strong color as a
             // partial text selection, across the full row width, with no
             // gap between rows: a multi-line block reads as one block.
-            let is_block = in_sel && !has_portion && !is_current;
+            // The block WINS over the current-search-hit color: a hit line
+            // inside the block used to show the hit color, so the block
+            // looked broken and that line looked "not selected".
+            let is_block = in_sel && !has_portion;
             // P1-12: di luar cakupan pencarian = redup ekstra.
             let out_scope = scope.map(|(a, b)| ln < a || ln > b).unwrap_or(false);
-            let bg = if is_current {
-                viewer::bg_for_current_match_theme(dark)
-            } else if is_block {
+            let bg = if is_block {
                 viewer::bg_for_block(dark)
+            } else if is_current {
+                viewer::bg_for_current_match_theme(dark)
             } else if is_sel {
                 viewer::bg_for_selection(dark)
             } else if Some(ln) == tab.hover_line {
@@ -1457,6 +1478,55 @@ fn vertical_rows(
                     tab.sel_start(ln, false);
                 }
             }
+            // Klik kanan: menu Salin. Right-click outside the block moves
+            // the selection to that line (editor convention); inside keeps it.
+            let any_secondary = rr.t.secondary_clicked() || rr.g.secondary_clicked() || row_bg.secondary_clicked();
+            if any_secondary {
+                let in_portion = tab.sel_portion.is_some_and(|(l, _, _)| l == ln);
+                if !tab.sel_contains(ln) && !in_portion {
+                    tab.sel_start(ln, false);
+                }
+            }
+            let menu_resp = rr.t.union(rr.g.clone()).union(row_bg.clone());
+            menu_resp.context_menu(|ui| {
+                let n_sel = if tab.sel_has_any() { tab.sel_line_count().max(1) } else { 0 };
+                if ui
+                    .add_enabled(n_sel > 0, egui::Button::new(lang.f1("Salin seleksi ({} baris) — Ctrl+C", format_count(n_sel))))
+                    .clicked()
+                {
+                    copy_selection(tab, &ctx, lang);
+                    ui.close();
+                }
+                if ui.button(lang.tr("Salin baris ini")).clicked() {
+                    match tab.doc.copy_range_text(ln, ln) {
+                        Ok(mut s) => {
+                            if s.ends_with('\n') {
+                                s.pop();
+                            }
+                            ctx.copy_text(s);
+                            tab.doc.status = lang.tr("Baris disalin ke papan klip.").to_string();
+                        }
+                        Err(e) => tab.doc.status = lang.tr_status(&e),
+                    }
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button(lang.tr("Pilih semua (Ctrl+A)")).clicked() {
+                    let total = if tab.doc.index.complete {
+                        tab.doc.index.total_lines
+                    } else {
+                        tab.doc.line_count_estimate()
+                    };
+                    tab.sel_clear();
+                    tab.sel_anchor = Some(1);
+                    tab.sel_active = Some(total.max(1));
+                    ui.close();
+                }
+                if ui.add_enabled(tab.sel_has_any(), egui::Button::new(lang.tr("Batalkan seleksi (Esc)"))).clicked() {
+                    tab.sel_clear();
+                    ui.close();
+                }
+            });
             row_geo.push((ln, frame_resp.response.rect, rr.t.rect, disp.clone()));
             if rr.g.hovered() || rr.t.hovered() || row_bg.hovered() {
                 hover_new = Some(ln);
@@ -2831,5 +2901,41 @@ mod tests {
         assert_eq!(h.app.text_size_pct(), 100);
         let mono = h.ctx.global_style().text_styles[&egui::TextStyle::Monospace].size;
         assert!((mono - 14.0).abs() < 0.01);
+    }
+
+    /// Regression ("Ctrl+C tidak bisa saat mencari, hasil ikut di blok"):
+    /// in "Hanya cocok" the block spans visible HIT rows only; it used to
+    /// copy every hidden line between them (16 MB cap on big logs -> no
+    /// copy). Now exactly the visible rows are copied and counted.
+    #[test]
+    fn headless_block_in_hits_view_copies_only_visible_rows() {
+        let mut h = Harness::open(3000);
+        h.hover_list();
+        {
+            let t = &mut h.app.tabs[0];
+            t.doc.hits = [5u64, 900, 2500]
+                .iter()
+                .map(|&line| crate::engine::search::Hit { line, byte: 0, col_start: 0, col_end: 4 })
+                .collect();
+            t.view_mode = crate::app::tab::ViewMode::Hits;
+            t.refresh_mode_map();
+        }
+        h.frame_no_input();
+        // Click the first visible row (hit line 5), Shift+Down twice.
+        let top = h.app.tabs[0].view_row_of_line(5);
+        assert_eq!(top, Some(0));
+        h.app.tabs[0].sel_start(5, false);
+        h.frame_events(vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+            key_ev(egui::Key::ArrowDown, egui::Modifiers::SHIFT),
+        ]);
+        h.frame_events(vec![key_ev(egui::Key::ArrowDown, egui::Modifiers::SHIFT)]);
+        h.frame_events(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        assert_eq!(h.app.tabs[0].sel_range(), Some((5, 2500)));
+        assert_eq!(h.app.tabs[0].sel_line_count(), 3, "count = visible rows");
+        let copied = h.ctrl_c().expect("Ctrl+C copies in Hanya cocok");
+        let lines: Vec<&str> = copied.split('\n').collect();
+        assert_eq!(lines.len(), 3, "only the 3 visible hit rows: {:?}", lines);
+        assert!(lines[0].contains("id=00004") && lines[1].contains("id=00899") && lines[2].contains("id=02499"));
     }
 }

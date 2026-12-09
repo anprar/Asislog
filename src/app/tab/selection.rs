@@ -146,9 +146,57 @@ impl TabState {
         out
     }
 
-    /// Jumlah baris dalam seluruh seleksi (0 bila tak ada).
+    /// Jumlah baris dalam seluruh seleksi (0 bila tak ada) — only the
+    /// lines the current view shows ("Hanya cocok" / filter hide others).
     pub(crate) fn sel_line_count(&self) -> u64 {
-        self.sel_all_ranges().iter().map(|(lo, hi)| hi - lo + 1).sum()
+        self.sel_all_ranges()
+            .iter()
+            .map(|&(lo, hi)| match self.view_lines_in(lo, hi, 5_000_001) {
+                Some(v) => v.len() as u64,
+                None => hi - lo + 1,
+            })
+            .sum()
+    }
+
+    /// Lines of [lo, hi] that the CURRENT VIEW shows, ascending; None when
+    /// every line is shown (no "Hanya cocok"/marks mode, no filter).
+    /// A block dragged over 3 visible hits in a filtered view used to copy
+    /// every hidden line between them too — on a big log that blew the
+    /// 16 MB cap, so Ctrl+C "did nothing" while a search was active.
+    pub(crate) fn view_lines_in(&self, lo: u64, hi: u64, cap: usize) -> Option<Vec<u64>> {
+        if self.view_mode != ViewMode::All {
+            let a = self.mode_lines.partition_point(|&l| l < lo);
+            let b = self.mode_lines.partition_point(|&l| l <= hi);
+            return Some(self.mode_lines[a..b].iter().take(cap).copied().collect());
+        }
+        if self.doc.filter_active {
+            return Some(
+                self.doc
+                    .filter_map
+                    .iter()
+                    .skip_while(|&l| l < lo)
+                    .take_while(|&l| l <= hi)
+                    .take(cap)
+                    .collect(),
+            );
+        }
+        None
+    }
+
+    /// Text of the given lines joined by '\n' (16 MB cap).
+    fn join_lines(&mut self, lines: &[u64]) -> Result<String, String> {
+        let mut out = String::new();
+        for (i, &ln) in lines.iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            let t = self.doc.get_line_text(ln).ok_or_else(|| String::from("Baris di luar jangkauan."))?;
+            out.push_str(&t);
+            if out.len() > crate::engine::COPY_CAP_BYTES {
+                return Err(String::from("Pilihan melebihi 16 MB."));
+            }
+        }
+        Ok(out)
     }
 
     /// Baris terpilih (seleksi berisi baris)?
@@ -343,6 +391,27 @@ impl TabState {
             let (lo, hi) = (a.min(b), a.max(b));
             let out: String = chars[lo..hi].iter().collect();
             return Ok(out);
+        }
+        // Filtered view ("Hanya cocok" / filter / marks): copy exactly the
+        // blocked rows that are visible, whole lines, nothing hidden.
+        if self.sel_portion.is_none() && self.sel_has_any() {
+            let ranges = self.sel_all_ranges();
+            let mut lines: Vec<u64> = Vec::new();
+            let mut filtered = false;
+            for &(lo, hi) in &ranges {
+                if let Some(v) = self.view_lines_in(lo, hi, 5_000_001) {
+                    filtered = true;
+                    lines.extend(v);
+                } else {
+                    break;
+                }
+                if lines.len() > 5_000_000 {
+                    return Err(String::from("Pilihan melebihi 16 MB."));
+                }
+            }
+            if filtered {
+                return self.join_lines(&lines);
+            }
         }
         // Editor-style multi-line drag: partial first/last line.
         if let (Some((ca, cb)), Some(a), Some(b), true) =

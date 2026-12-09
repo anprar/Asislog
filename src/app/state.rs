@@ -111,6 +111,12 @@ pub struct AsisLogApp {
     pub(crate) split_view: bool,
     /// Floating search HUD saat di Layar Penuh (Ctrl+F).
     pub(crate) zen_search_open: bool,
+    /// HUD was drawn last frame (detects "just opened" to focus its field).
+    pub(crate) zen_hud_was_open: bool,
+    /// Frames left to keep requesting focus for the HUD field: a new
+    /// egui Window's first frame is a hidden sizing pass, so a single
+    /// request_focus from Ctrl+F was dropped and typing went nowhere.
+    pub(crate) zen_hud_focus: u8,
     /// Pilihan font monospace (C-B3: Bawaan, JetBrains Mono, Consolas).
     pub(crate) font_family: String,
     /// UI font choice: "system" (OS font) or "default" (embedded).
@@ -227,7 +233,8 @@ impl AsisLogApp {
             .as_deref()
             .map(Tema::from_key)
             .unwrap_or_default();
-        let zoom = cfg.zoom.clamp(0.7, 1.8);
+        // 0 / NaN (missing or derived-default config) = 100%, not 70%.
+        let zoom = if cfg.zoom.is_finite() && cfg.zoom > 0.0 { cfg.zoom.clamp(0.7, 1.8) } else { 1.0 };
         let log_font = Self::norm_log_font(cfg.log_font);
         if zoom.is_finite() {
             Self::apply_zoom(&cc.egui_ctx, zoom, log_font);
@@ -302,6 +309,8 @@ impl AsisLogApp {
             zen_mode: cfg.zen_mode,
             split_view: cfg.split_view,
             zen_search_open: false,
+            zen_hud_was_open: false,
+            zen_hud_focus: 0,
             font_family: cfg.font_family.unwrap_or_else(|| "Bawaan".to_string()),
             ui_font: cfg.ui_font.unwrap_or_else(|| "system".to_string()),
             sql_cols_enabled: cfg.sql_cols,

@@ -8,6 +8,39 @@ numbers in BENCHMARK.md.
 
 Performance + responsiveness pass (P0) and a more capable SQL panel.
 
+### Follow-up 11: copying a block during a search (verified in the real window)
+
+Verified end-to-end on the real Windows window (injected mouse/keyboard,
+clipboard read back): click / Shift+click / Shift+arrows / Ctrl+C, with
+and without a search, "Hanya cocok", Layar Penuh + HUD, user config.
+
+Fixed
+
+- Block over search results in "Hanya cocok" (or with a filter / marks
+  view) copied every HIDDEN line between the visible rows; on a big log
+  that exceeded the 16 MB cap, so Ctrl+C failed while searching. The
+  block now copies (and counts) exactly the visible rows.
+- The current search hit inside a block kept its hit color, so the block
+  looked broken and that line looked unselected; the block color wins.
+- Ctrl+F in Layar Penuh opened the HUD without focusing its field (a new
+  egui Window's first frame is a hidden sizing pass): typing went
+  nowhere. Focus is retried for a few frames.
+- First run (no config) started at 70% zoom: `Config::default()` has
+  zeros; missing config now uses the serde defaults (zoom 100%, follow
+  250 ms, log font 14 pt).
+- A config/session/workspace file with a UTF-8 BOM (Notepad, PowerShell
+  `Out-File`) was rejected and every setting reset; the BOM is skipped.
+
+Added
+
+- Right-click on a log row: Salin seleksi (N baris), Salin baris ini,
+  Pilih semua, Batalkan seleksi. Right-click outside the block moves the
+  selection there.
+- "Salin" menu: first item "Salin seleksi (N baris) — Ctrl+C". The SQL /
+  transaction block menu is renamed "Salin blok" -> "Blok SQL" (it never
+  copied the line selection, which the old name suggested).
+- Copy status reports the line count ("4 baris disalin ke papan klip.").
+
 ### Follow-up 10: Ctrl+C after Shift blocking, one-click size reset
 
 Fixed

@@ -393,6 +393,11 @@ impl AsisLogApp {
     /// Floating search HUD saat di Layar Penuh (C-B1).
     pub(crate) fn render_zen_search(&mut self, ctx: &egui::Context, cur_idx: usize) {
         let lang = self.lang;
+        if !self.zen_hud_was_open {
+            self.zen_hud_focus = 4;
+        }
+        self.zen_hud_was_open = true;
+        let mut focus_left = self.zen_hud_focus;
         let tab = &mut self.tabs[cur_idx];
         let mut close = false;
         egui::Window::new(lang.tr("Pencarian (Layar Penuh)"))
@@ -407,6 +412,16 @@ impl AsisLogApp {
                             .hint_text(lang.tr("Cari ..."))
                             .desired_width(220.0),
                     );
+                    // Just opened: put the caret in the field (retry over
+                    // the Window's hidden first frame).
+                    if focus_left > 0 {
+                        if re.has_focus() {
+                            focus_left = 0;
+                        } else {
+                            re.request_focus();
+                            focus_left -= 1;
+                        }
+                    }
                     if re.changed() {
                         tab.debounce_at = Some(Instant::now() + Duration::from_millis(150));
                     }
@@ -467,6 +482,7 @@ impl AsisLogApp {
                     );
                 }
             });
+        self.zen_hud_focus = focus_left;
         if close {
             self.zen_search_open = false;
         }

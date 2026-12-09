@@ -242,7 +242,8 @@ impl Workspace {
 pub fn load_workspace(path: &std::path::Path) -> Result<Workspace, String> {
     let text =
         std::fs::read_to_string(path).map_err(|e| format!("Gagal membaca workspace: {}", e))?;
-    serde_json::from_str(&text).map_err(|e| format!("Workspace tidak valid: {}", e))
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    serde_json::from_str(text).map_err(|e| format!("Workspace tidak valid: {}", e))
 }
 
 pub fn save_workspace(path: &std::path::Path, ws: &Workspace) -> Result<(), String> {
@@ -373,7 +374,7 @@ pub fn load_session() -> Session {
     };
     std::fs::read_to_string(&p)
         .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
+        .and_then(|t| serde_json::from_str(t.strip_prefix('\u{feff}').unwrap_or(&t)).ok())
         .unwrap_or_default()
 }
 
@@ -487,21 +488,34 @@ pub fn config_path() -> Option<PathBuf> {
     }
 }
 
+/// A fresh config with the SERDE defaults (zoom 1.0, follow 250 ms,
+/// log font 14): the derived `Default` has zeros, which made a first run
+/// start at 70% zoom.
+pub fn fresh_config() -> Config {
+    serde_json::from_str("{}").unwrap_or_default()
+}
+
+/// Parse config JSON. A UTF-8 BOM (Notepad / PowerShell `Out-File` edits)
+/// made serde reject the file, so every setting silently reset.
+pub fn parse_config_text(text: &str) -> Result<Config, serde_json::Error> {
+    serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text))
+}
+
 pub fn load() -> Config {
     let Some(p) = config_path() else {
-        return Config::default();
+        return fresh_config();
     };
     let text = match std::fs::read_to_string(&p) {
         Ok(t) => t,
-        Err(_) => return Config::default(),
+        Err(_) => return fresh_config(),
     };
-    match serde_json::from_str(&text) {
+    match parse_config_text(&text) {
         Ok(c) => c,
         Err(_) => {
             // Keep the unreadable file for recovery instead of letting the
             // next save silently overwrite every setting.
             let _ = std::fs::copy(&p, p.with_extension("json.corrupt"));
-            Config::default()
+            fresh_config()
         }
     }
 }
@@ -636,6 +650,15 @@ mod tests {
         let old_cfg: Config = serde_json::from_str(old).unwrap();
         assert!(old_cfg.lang.is_none());
         assert_eq!(old_cfg.log_font, 14.0);
+        // UTF-8 BOM (Notepad / PowerShell edits) still parses.
+        let bom = parse_config_text("\u{feff}{\"zoom\":1.1,\"zen_mode\":true}").unwrap();
+        assert_eq!(bom.zoom, 1.1);
+        assert!(bom.zen_mode);
+        // First run (no file): serde defaults, not derived zeros.
+        let f = fresh_config();
+        assert_eq!(f.zoom, 1.0);
+        assert_eq!(f.log_font, 14.0);
+        assert_eq!(f.follow_ms, 250);
     }
 
     #[test]

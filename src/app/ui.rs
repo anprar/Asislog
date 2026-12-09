@@ -100,6 +100,9 @@ impl eframe::App for AsisLogApp {
         } else if self.zen_search_open {
             self.render_zen_search(ctx, cur_idx);
         }
+        if !(self.zen_mode && self.zen_search_open) {
+            self.zen_hud_was_open = false;
+        }
         self.render_panels(root, ctx, cur_idx);
         // Side/bottom panels must be laid out BEFORE the CentralPanel (the
         // viewport); added after it, the histogram overlapped the log.

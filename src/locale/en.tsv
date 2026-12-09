@@ -795,3 +795,8 @@ Kembalikan font log ke 14 pt dan zoom ke 100% (Ctrl+0)	Reset log font to 14 pt a
 Tip: Ctrl + scroll mouse di atas log · Ctrl+0 = bawaan	Tip: Ctrl + mouse wheel over the log · Ctrl+0 = default
 Teks {}% ({} pt) · Reset 100%	Text {}% ({} pt) · Reset 100%
 Kembali ke ukuran bawaan (100%)	Back to default size (100%)
+Salin seleksi ({} baris) — Ctrl+C	Copy selection ({} lines) — Ctrl+C
+Salin baris yang diblok (klik, Shift+klik / Shift+panah / drag)	Copy the blocked lines (click, Shift+click / Shift+arrow / drag)
+Blok SQL	SQL blocks
+Pilih semua (Ctrl+A)	Select all (Ctrl+A)
+Batalkan seleksi (Esc)	Clear selection (Esc)
