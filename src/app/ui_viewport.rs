@@ -31,6 +31,10 @@ impl AsisLogApp {
             !btn_focused && self.scut_pressed(ctx, "page_up", true, typing_vp, dialog_open);
         let mut cfg_dirty_after = false;
         let session_after = false;
+        // Ctrl+wheel over the log = log font size (applied after the tab
+        // borrow ends).
+        let mut font_step: i32 = 0;
+        let cur_log_font = self.log_font;
         // ---- viewport utama: memakai seluruh sisa tinggi CentralPanel ----
         egui::CentralPanel::default().show(root, |ui| {
             // Ukur panel SEBELUM alokasi apa pun. Setelah konten digambar,
@@ -110,7 +114,19 @@ impl AsisLogApp {
             // smooth_scroll_delta adalah gema meluruh dari event yang sama
             // (memakainya juga = scroll ganda / hanyut tanpa input).
             let mouse_in_viewport = ui.rect_contains_pointer(panel);
-            if !field_focused && !dialog_open && !self.palette_open && mouse_in_viewport {
+            let ctrl_wheel = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
+            if ctrl_wheel && !dialog_open && !self.palette_open && mouse_in_viewport {
+                // Ctrl+scroll: ukuran font log (tanpa menggulir). Delta
+                // dikumpulkan: satu takik roda = 1 pt, touchpad halus tidak
+                // melonjak puluhan pt sekaligus.
+                let dy = ctx.input(|i| crate::ui::raw_wheel(i).y);
+                if dy != 0.0 {
+                    let acc = FONT_WHEEL_ACC.with(|a| a.get()) + dy;
+                    let steps = (acc / 40.0).trunc();
+                    FONT_WHEEL_ACC.with(|a| a.set(acc - steps * 40.0));
+                    font_step = steps as i32;
+                }
+            } else if !field_focused && !dialog_open && !self.palette_open && mouse_in_viewport {
                 // Geser mendatar: wheel horizontal (trackpad) atau Shift+wheel.
                 // Hanya berguna saat Lipat mati (baris panjang).
                 if !wrap_on {
@@ -143,20 +159,43 @@ impl AsisLogApp {
             // Keyboard atas/bawah PgUp/PgDn + wrap/selection/quickfind keys.
             // (QuickFind open but unfocused: arrows still scroll the log.)
             if !field_focused && !dialog_open {
-                if ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                // Shift+Up/Down (1 baris) / Shift+PgUp/PgDn (1 layar): blok
+                // baris dari baris aktif, untuk disalin (Ctrl+C).
+                let (shift_sel, kd, ku, kpd, kpu) = ctx.input(|i| {
+                    (
+                        i.modifiers.shift && !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command,
+                        i.key_pressed(egui::Key::ArrowDown),
+                        i.key_pressed(egui::Key::ArrowUp),
+                        i.key_pressed(egui::Key::PageDown),
+                        i.key_pressed(egui::Key::PageUp),
+                    )
+                });
+                if shift_sel && (kd || ku || kpd || kpu) {
+                    let delta: i64 = if kd {
+                        1
+                    } else if ku {
+                        -1
+                    } else if kpd {
+                        page as i64
+                    } else {
+                        -(page as i64)
+                    };
+                    tab.sel_extend_rows(delta, page);
+                }
+                if !shift_sel && ctx.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
                     tab.top_row = (tab.top_row + 1).min(total_rows.saturating_sub(1));
                     if tab.doc.follow && tab.top_row + visible >= total_rows.saturating_sub(2) {
                         tab.doc.stick_bottom = true;
                     }
                 }
-                if ctx.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                if !shift_sel && ctx.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
                     tab.top_row = tab.top_row.saturating_sub(1);
                     tab.doc.stick_bottom = false;
                 }
-                if ctx.input(|i| i.key_pressed(egui::Key::PageDown)) {
+                if !shift_sel && ctx.input(|i| i.key_pressed(egui::Key::PageDown)) {
                     tab.top_row = (tab.top_row + page).min(total_rows.saturating_sub(1));
                 }
-                if ctx.input(|i| i.key_pressed(egui::Key::PageUp)) {
+                if !shift_sel && ctx.input(|i| i.key_pressed(egui::Key::PageUp)) {
                     tab.top_row = tab.top_row.saturating_sub(page);
                     tab.doc.stick_bottom = false;
                 }
@@ -384,6 +423,40 @@ impl AsisLogApp {
                     ROW_PITCH.with(|p| p.set(pitch));
                 }
             });
+            // Search/filter busy: 3px progress line on top of the log list,
+            // visible in every layout (also Layar Penuh, where the search
+            // row with its "Mencari…" text is hidden).
+            if tab.doc.search_in_progress || tab.filter_rx.is_some() {
+                let y = list_rect.top();
+                let line = egui::Rect::from_min_max(
+                    egui::pos2(list_rect.left(), y),
+                    egui::pos2(list_rect.right(), y + 3.0),
+                );
+                let col = if dark {
+                    egui::Color32::from_rgb(240, 200, 60)
+                } else {
+                    egui::Color32::from_rgb(200, 130, 0)
+                };
+                let p = ui.painter_at(line);
+                p.rect_filled(line, 0.0, col.gamma_multiply(0.25));
+                if tab.doc.search_in_progress && tab.search_total > 0 {
+                    let frac = (tab.search_scanned as f64 / tab.search_total as f64).clamp(0.0, 1.0) as f32;
+                    let mut done = line;
+                    done.set_right(line.left() + line.width() * frac);
+                    p.rect_filled(done, 0.0, col);
+                } else {
+                    // Indeterminate: a sliding segment.
+                    let t = ctx.input(|i| i.time) as f32;
+                    let seg = line.width() * 0.2;
+                    let x = line.left() + ((t * 0.6).fract() * (line.width() + seg)) - seg;
+                    let s = egui::Rect::from_min_max(
+                        egui::pos2(x.max(line.left()), line.top()),
+                        egui::pos2((x + seg).min(line.right()), line.bottom()),
+                    );
+                    p.rect_filled(s, 0.0, col);
+                }
+                ctx.request_repaint_after(Duration::from_millis(60));
+            }
             // Kunci lebar konten di frame ini untuk underpinning lajur geser.
             if measured_w > 0.0 {
                 tab.h_content_w = measured_w;
@@ -958,6 +1031,9 @@ impl AsisLogApp {
         if cfg_dirty_after {
             self.cfg_dirty = true;
         }
+        if font_step != 0 {
+            self.set_log_font(ctx, cur_log_font + font_step as f32);
+        }
         if session_after {
             self.session_dirty = true;
         }
@@ -989,6 +1065,8 @@ thread_local! {
     /// meluber menimpa lajur geser. Dibaca sebelum menggambar, ditulis
     /// sesudahnya — satu frame tertinggal (arahnya selalu konvergen).
     static ROW_PITCH: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    /// Ctrl+wheel accumulator for log font steps (40 units = 1 pt).
+    static FONT_WHEEL_ACC: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
 }
 
 thread_local! {
@@ -1199,7 +1277,11 @@ fn vertical_rows(
                 egui::Color32::TRANSPARENT
             };
             let full_w = ui.available_width();
-            let frame_resp = egui::Frame::new().fill(bg).inner_margin(egui::Margin::symmetric(0, 1)).show(ui, |ui| {
+            // Whole row senses click/drag BEHIND the gutter/text widgets:
+            // the empty space right of a short line used to ignore clicks,
+            // so Shift+klik / drag there did nothing ("tidak bisa block").
+            let row_scope = ui.scope_builder(egui::UiBuilder::new().sense(egui::Sense::click_and_drag()), |ui| {
+            egui::Frame::new().fill(bg).inner_margin(egui::Margin::symmetric(0, 1)).show(ui, |ui| {
                 ui.set_min_width(full_w);
                 ui.horizontal(|ui| {
                     // Gutter: nomor asli + penanda ("*" ASCII, anti-tofu).
@@ -1283,7 +1365,10 @@ fn vertical_rows(
                     RowResp { g, t }
                 })
                 .inner
+            })
             });
+            let row_bg = row_scope.response;
+            let frame_resp = row_scope.inner;
             // Single-line pitch = the SMALLEST row (a tall wrapped first row
             // used to shrink `visible` and leave the pane half empty).
             let hrow = frame_resp.response.rect.height();
@@ -1303,7 +1388,19 @@ fn vertical_rows(
                 let line_wrap = wrap_width.map(|_| rect.width().max(60.0));
                 viewer::pos_to_col(&ctx, &fid, &disp, pos - rect.min, line_wrap)
             };
-            if rr.g.clicked() {
+            // Click/drag on the empty part of the row acts like the text.
+            let tr: &egui::Response = if !rr.t.clicked() && !rr.t.drag_started()
+                && (row_bg.clicked() || row_bg.drag_started())
+            {
+                &row_bg
+            } else {
+                &rr.t
+            };
+            if rr.g.clicked() && shift && !ctrl {
+                // Shift+klik nomor baris = perluas blok (konvensi editor).
+                tab.sel_extend(ln);
+                tab.dbl_click_at = None;
+            } else if rr.g.clicked() {
                 // Gutter = toggle penanda (perilaku lama).
                 tab.doc.toggle_bookmark(ln);
                 tab.selected_line = ln;
@@ -1311,18 +1408,18 @@ fn vertical_rows(
                 tab.refresh_mode_map();
                 tab.sel_clear();
                 tab.dbl_click_at = None;
-            } else if rr.t.drag_started() && !ctrl {
+            } else if tr.drag_started() && !ctrl {
                 // Drag origin (line + char column). The drag itself is
                 // resolved after the loop against WHICHEVER row is under
                 // the pointer: egui keeps routing drag events to the row
                 // where the press began and other rows never report
                 // `hovered` mid-drag, so per-row handling could only ever
                 // select inside one line.
-                let origin = ctx.input(|i| i.pointer.press_origin()).or(rr.t.interact_pointer_pos());
+                let origin = ctx.input(|i| i.pointer.press_origin()).or(tr.interact_pointer_pos());
                 if let Some(o) = origin {
                     tab.drag_origin = Some((ln, col_at(o, rr.t.rect)));
                 }
-            } else if rr.t.clicked() {
+            } else if tr.clicked() {
                 // Klik ganda dideteksi sendiri (baris sama, < 450 ms).
                 // Berguna pada file raksasa: frame lambat membuat dua klik
                 // coalesce ke satu frame sehingga `double_clicked()` egui
@@ -1335,7 +1432,7 @@ fn vertical_rows(
                 tab.dbl_click_line = ln;
                 tab.dbl_click_at = if is_dbl { None } else { Some(now) };
                 if is_dbl {
-                    if let Some(pos) = rr.t.interact_pointer_pos() {
+                    if let Some(pos) = tr.interact_pointer_pos() {
                         tab.sel_word_at(ln, col_at(pos, rr.t.rect));
                     }
                 } else if ctrl && !shift {
@@ -1349,7 +1446,7 @@ fn vertical_rows(
                 }
             }
             row_geo.push((ln, frame_resp.response.rect, rr.t.rect, disp.clone()));
-            if rr.g.hovered() || rr.t.hovered() {
+            if rr.g.hovered() || rr.t.hovered() || row_bg.hovered() {
                 hover_new = Some(ln);
             }
             max_right = max_right.max(rr.t.rect.right()).max(rr.g.rect.right());
@@ -2537,5 +2634,133 @@ mod tests {
             h.app.tabs[0].top_row
         );
         assert!(h.app.tabs[0].doc.stick_bottom);
+    }
+
+    fn key_ev(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    fn shift_click_at(h: &mut Harness, p: egui::Pos2) {
+        h.frame_events(vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT), egui::Event::PointerMoved(p)]);
+        h.frame_events(vec![egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::SHIFT }]);
+        h.frame_events(vec![egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::SHIFT }]);
+        h.frame_events(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+    }
+
+    /// Regression ("tidak bisa shift klik untuk block"): Shift+click in the
+    /// EMPTY area right of a short line must extend the block like a click
+    /// on the text does (only the text label used to sense clicks).
+    #[test]
+    fn headless_shift_click_empty_row_area_extends_block() {
+        let mut h = Harness::open(500);
+        h.hover_list();
+        h.click_line();
+        let a = h.app.tabs[0].sel_anchor.expect("anchor after click");
+        shift_click_at(&mut h, egui::pos2(900.0, 500.0));
+        let t = &mut h.app.tabs[0];
+        let (lo, hi) = t.sel_range().expect("block");
+        assert_eq!(lo, a, "anchor kept");
+        assert!(hi > a + 2, "shift+click far right must extend the block, got {}..{}", lo, hi);
+        let text = t.sel_copy_text().unwrap();
+        assert_eq!(text.split('\n').count() as u64, hi - lo + 1, "whole block copied");
+    }
+
+    /// Shift+click with no selection yet blocks from the CURRENT line
+    /// (e.g. a search hit / goto target), editor-style.
+    #[test]
+    fn headless_shift_click_without_anchor_starts_at_current_line() {
+        let mut h = Harness::open(500);
+        h.hover_list();
+        h.click_line();
+        let cur = h.app.tabs[0].selected_line;
+        h.app.tabs[0].sel_clear();
+        h.app.tabs[0].selected_line = cur;
+        shift_click_at(&mut h, egui::pos2(120.0, 500.0));
+        let (lo, hi) = h.app.tabs[0].sel_range().expect("block");
+        assert_eq!(lo, cur, "block starts at the current line");
+        assert!(hi > cur, "and ends at the shift-clicked line");
+    }
+
+    /// Regression ("tidak bisa block pakai Shift+panah"): Shift+Down/Up
+    /// grow/shrink a line block from the clicked line; Ctrl+C copies it.
+    #[test]
+    fn headless_shift_arrows_select_and_copy_block() {
+        let mut h = Harness::open(500);
+        h.hover_list();
+        h.click_line();
+        let a = h.app.tabs[0].sel_anchor.unwrap();
+        let top_before = h.app.tabs[0].top_row;
+        for _ in 0..3 {
+            h.frame_events(vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+                key_ev(egui::Key::ArrowDown, egui::Modifiers::SHIFT),
+            ]);
+        }
+        h.frame_events(vec![key_ev(egui::Key::ArrowUp, egui::Modifiers::SHIFT)]);
+        h.frame_events(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        assert_eq!(h.app.tabs[0].sel_range(), Some((a, a + 2)), "3 down, 1 up = 3 lines");
+        assert_eq!(h.app.tabs[0].top_row, top_before, "Shift+arrow selects, it does not scroll");
+        let copied = h.ctrl_c().expect("Ctrl+C copies the block");
+        assert_eq!(copied.split('\n').count(), 3);
+        // Shift+PgDn past the screen keeps the caret visible.
+        h.frame_events(vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+            key_ev(egui::Key::PageDown, egui::Modifiers::SHIFT),
+        ]);
+        h.frame_events(vec![key_ev(egui::Key::PageDown, egui::Modifiers::SHIFT)]);
+        h.frame_events(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        let t = &h.app.tabs[0];
+        let (_, hi) = t.sel_range().unwrap();
+        let row = t.view_row_of_line(hi).unwrap();
+        assert!(row >= t.top_row && row < t.top_row + t.last_visible, "caret stays on screen");
+    }
+
+    /// Ctrl+wheel over the log changes the LOG font size (not UI zoom)
+    /// and does not scroll.
+    #[test]
+    fn headless_ctrl_wheel_changes_log_font() {
+        let mut h = Harness::open(2000);
+        h.hover_list();
+        let f0 = h.app.log_font;
+        let z0 = h.app.zoom;
+        let wheel = |dy: f32| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, dy),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::CTRL,
+        };
+        h.frame_events(vec![egui::Event::ModifiersChanged(egui::Modifiers::CTRL), wheel(1.0)]);
+        h.frame_events(vec![wheel(1.0)]);
+        h.frame_events(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        assert_eq!(h.app.log_font, f0 + 2.0, "two notches up = +2 pt");
+        assert_eq!(h.app.zoom, z0, "UI zoom untouched");
+        assert_eq!(h.app.tabs[0].top_row, 0, "Ctrl+wheel must not scroll");
+        let mono = h.ctx.global_style().text_styles[&egui::TextStyle::Monospace].size;
+        assert!((mono - (f0 + 2.0) * z0).abs() < 0.01, "monospace style follows log_font");
+        h.frame_events(vec![egui::Event::ModifiersChanged(egui::Modifiers::CTRL), wheel(-1.0)]);
+        h.frame_events(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        assert_eq!(h.app.log_font, f0 + 1.0);
+    }
+
+    /// Ctrl+J hides the results panel completely (log gets the space)
+    /// and brings it back.
+    #[test]
+    fn headless_ctrl_j_toggles_results_panel() {
+        let mut h = Harness::open(500);
+        h.hover_list();
+        let hidden0 = h.app.results_hidden;
+        let ctrl_j = |h: &mut Harness| {
+            h.frame_events(vec![
+                egui::Event::ModifiersChanged(egui::Modifiers::CTRL),
+                key_ev(egui::Key::J, egui::Modifiers::CTRL),
+            ]);
+            h.frame_events(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        };
+        ctrl_j(&mut h);
+        assert_eq!(h.app.results_hidden, !hidden0);
+        ctrl_j(&mut h);
+        assert_eq!(h.app.results_hidden, hidden0);
+        assert!(!h.app.results_min, "showing the panel also un-minimizes it");
     }
 }

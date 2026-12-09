@@ -8,6 +8,38 @@ numbers in BENCHMARK.md.
 
 Performance + responsiveness pass (P0) and a more capable SQL panel.
 
+### Follow-up 9: selection keys, search indicator, results panel, log font
+
+Fixed
+
+- Shift+click did nothing on the empty part of a row (right of a short
+  line): only the text label sensed clicks. The whole row now senses
+  click/drag behind the gutter/text widgets. Shift+click on the line
+  number extends the block too. With no selection yet, Shift+click blocks
+  from the current line (last click / search hit / goto) instead of
+  selecting only the clicked line; a word selection is promoted to its
+  line. Regression tests (fail on the old code).
+- Shift+Up/Down (1 line) and Shift+PgUp/PgDn (1 screen) now grow/shrink a
+  line block from the current line and keep the caret on screen; Ctrl+C
+  copies it. Plain arrows still scroll.
+- Layar Penuh (F11) showed no sign of a running search (the HUD showed a
+  bare "…"). Now: spinner + "Mencari… N hasil" + progress bar in the HUD,
+  a clickable "Mencari… x% · N hasil" chip in the slim toolbar (opens the
+  HUD), and a 3 px progress line on top of the log in every layout
+  (indeterminate for filters / unknown totals).
+
+Added
+
+- Results panel: "Sembunyikan" button / Ctrl+J / Tampilan menu hide it
+  completely (the status bar "Cari: N hasil · tampilkan" link brings it
+  back); minimizing to the header is now sticky (new searches no longer
+  pop it open) and saved in config. Chevron directions fixed for a bottom
+  panel (up = open, down = minimize).
+- Log font size separate from UI zoom: Ctrl+mouse wheel over the log
+  (1 pt per notch, touchpads accumulated), Tampilan > Ukuran font log
+  (−/+/value/Reset) and Command Palette. 8–32 pt, saved in config
+  (`log_font`, default 14).
+
 ### Follow-up 8: drag stutter, compact results, Rust 2024
 
 Fixed

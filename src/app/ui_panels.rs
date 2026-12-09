@@ -111,6 +111,7 @@ impl AsisLogApp {
 
         // ---- status bawah: grup ringkas, gulir mendatar bila sempit ----
         // Tinggi mengikuti zoom agar proporsional dengan teks.
+        let mut show_results = false;
         egui::Panel::bottom("status")
             .exact_size((26.0 * self.zoom).round().clamp(22.0, 40.0))
             .show(root, |ui| {
@@ -152,7 +153,19 @@ impl AsisLogApp {
                             ui.separator();
                             ui.label(tab.doc.encoding().label());
                             ui.separator();
-                            ui.label(lang.f1("Cari: {} hasil", format_count(tab.doc.hits.len() as u64)));
+                            let cari = lang.f1("Cari: {} hasil", format_count(tab.doc.hits.len() as u64));
+                            if self.results_hidden && !self.split_view {
+                                // Panel hidden: this chip brings it back.
+                                if ui
+                                    .link(format!("{} · {}", cari, lang.tr("tampilkan")))
+                                    .on_hover_text(lang.tr("Tampilkan panel hasil (Ctrl+J)"))
+                                    .clicked()
+                                {
+                                    show_results = true;
+                                }
+                            } else {
+                                ui.label(cari);
+                            }
                             ui.separator();
                             ui.label(if tab.doc.filter_active {
                                 lang.f1("Filter: aktif ({})", format_count(tab.doc.filter_map.len()))
@@ -167,16 +180,26 @@ impl AsisLogApp {
                     });
             });
 
+        if show_results {
+            self.toggle_results_hidden();
+        }
         // ---- hasil pencarian: header ramping, collapsible, dual-pane ----
         // Tertutup = tepat 28px (header saja) agar viewport log lega;
         // terbuka = resizable (bawaan 180, 320 dalam mode Bagi).
         // Mode Bagi (dual-pane, paritas klogg): panel selalu terbuka lebar
         // sehingga log + hasil terlihat bersamaan seperti dua jendela klogg.
         let split = self.split_view;
+        // Hidden by the user (Ctrl+J / menu / header button): no panel at
+        // all, the log gets the full height. Split view always shows it.
+        if self.results_hidden && !split {
+            return;
+        }
+        let results_min = self.results_min;
         let show_body = {
             let t = &self.tabs[cur_idx];
             split
-                || !t.results_collapsed
+                || !results_min
+                    && !t.results_collapsed
                     && (!t.search_text.trim().is_empty()
                         || !t.doc.hits.is_empty()
                         || t.doc.search_in_progress
@@ -214,6 +237,8 @@ impl AsisLogApp {
             // Header saja; tinggi ikut zoom agar teks tak terpotong.
             panel = panel.exact_size((28.0 * self.zoom).round().clamp(24.0, 44.0));
         }
+        let mut hide_now = false;
+        let mut min_now: Option<bool> = None;
         panel.show(root, |ui| {
                 // Snapshot yang sedang dilihat (None = live). Disalin keluar
                 // dulu agar pinjam tab di bawah tidak konflik.
@@ -272,14 +297,30 @@ impl AsisLogApp {
                                 }
                             }
                         }
+                        if !split
+                            && ui
+                                .small_button(lang.tr("Sembunyikan"))
+                                .on_hover_text(lang.tr("Sembunyikan panel hasil (Ctrl+J)"))
+                                .clicked()
+                        {
+                            hide_now = true;
+                        }
+                        // Bottom panel: chevron UP = grow it open, DOWN =
+                        // shrink to the header. Minimized stays minimized
+                        // for later searches (sticky, saved in config).
                         let t = &mut self.tabs[cur_idx];
-                        let (icon, tip) = if t.results_collapsed && !split {
-                            (Icon::ChevronDown, lang.tr("Tampilkan panel hasil"))
+                        let (icon, tip) = if !show_body && !split {
+                            (Icon::ChevronUp, lang.tr("Tampilkan panel hasil"))
                         } else {
-                            (Icon::ChevronUp, lang.tr("Ciutkan panel hasil"))
+                            (Icon::ChevronDown, lang.tr("Ciutkan panel hasil"))
                         };
                         if icon_button(ui, icon, tip).clicked() {
-                            t.results_collapsed = !t.results_collapsed;
+                            if show_body {
+                                min_now = Some(true);
+                            } else {
+                                min_now = Some(false);
+                                t.results_collapsed = false;
+                            }
                         }
                     });
                 });
@@ -477,6 +518,13 @@ impl AsisLogApp {
                     });
             }
         });
+        if hide_now {
+            self.toggle_results_hidden();
+        }
+        if let Some(m) = min_now {
+            self.results_min = m;
+            self.cfg_dirty = true;
+        }
     }
 
     /// Lower pane of the Bagi (split) mode: the hit lines as a real log view.

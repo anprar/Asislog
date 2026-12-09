@@ -51,6 +51,10 @@ pub const PALETTE_ACTIONS: &[PaletteAction] = &[
     PaletteAction { title: "Zoom: Perbesar (+10%)", shortcut: "Ctrl+=", category: "Tampilan", id: "zoom_in" },
     PaletteAction { title: "Zoom: Perkecil (-10%)", shortcut: "Ctrl+-", category: "Tampilan", id: "zoom_out" },
     PaletteAction { title: "Zoom: Reset (100%)", shortcut: "Ctrl+0", category: "Tampilan", id: "zoom_reset" },
+    PaletteAction { title: "Font log: Perbesar (+1 pt)", shortcut: "Ctrl+Scroll", category: "Tampilan", id: "log_font_up" },
+    PaletteAction { title: "Font log: Perkecil (-1 pt)", shortcut: "Ctrl+Scroll", category: "Tampilan", id: "log_font_down" },
+    PaletteAction { title: "Font log: Reset (14 pt)", shortcut: "", category: "Tampilan", id: "log_font_reset" },
+    PaletteAction { title: "Tampilkan/sembunyikan panel hasil", shortcut: "Ctrl+J", category: "Tampilan", id: "results_panel" },
     PaletteAction { title: "Lipat Baris / Word Wrap (Toggle)", shortcut: "W", category: "Tampilan", id: "toggle_wrap" },
     PaletteAction { title: "Cari Cepat (QuickFind)", shortcut: "/", category: "Navigasi", id: "open_quickfind" },
     PaletteAction { title: "Pengaturan AsisLog…", shortcut: "Ctrl+,", category: "Bantuan", id: "open_options" },
@@ -278,6 +282,10 @@ impl AsisLogApp {
             "zoom_in" => self.bump_zoom(ctx, self.zoom + 0.1),
             "zoom_out" => self.bump_zoom(ctx, self.zoom - 0.1),
             "zoom_reset" => self.bump_zoom(ctx, 1.0),
+            "log_font_up" => self.set_log_font(ctx, self.log_font + 1.0),
+            "log_font_down" => self.set_log_font(ctx, self.log_font - 1.0),
+            "log_font_reset" => self.set_log_font(ctx, Self::LOG_FONT_DEFAULT),
+            "results_panel" => self.toggle_results_hidden(),
             "toggle_wrap" => {
                 if let Some(tab) = self.current_tab_mut() {
                     tab.word_wrap = !tab.word_wrap;

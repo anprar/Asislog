@@ -215,14 +215,47 @@ impl TabState {
         self.selected_line = line;
     }
 
-    /// Perluas seleksi ke baris (drag / Shift+klik).
+    /// Perluas seleksi ke baris (drag / Shift+klik / Shift+panah).
+    /// Anchor = start of the current selection; with no selection yet it is
+    /// the current line (last click, search hit, goto) — editor-style, so
+    /// "klik baris A, Shift+klik baris B" blocks A..B. A word/portion
+    /// selection is promoted to its whole line (it would otherwise win on
+    /// copy and hide the block).
     pub(crate) fn sel_extend(&mut self, line: u64) {
+        if let Some((pl, _, _)) = self.sel_portion.take() {
+            self.sel_anchor = Some(pl);
+        }
         if self.sel_anchor.is_none() {
-            self.sel_anchor = Some(line);
+            self.sel_anchor = Some(if self.selected_line >= 1 { self.selected_line } else { line });
         }
         self.sel_active = Some(line);
         self.sel_cols = None; // Shift+click = whole lines
         self.selected_line = line;
+    }
+
+    /// Shift+Up/Down/PgUp/PgDn: move the active end of the line selection
+    /// by `delta` view rows and keep it on screen (`visible` rows).
+    pub(crate) fn sel_extend_rows(&mut self, delta: i64, visible: u64) {
+        let total = self.total_view_rows();
+        if total == 0 {
+            return;
+        }
+        let caret = self.sel_active.unwrap_or(self.selected_line);
+        // Caret hidden by a filter / "Hanya cocok": start from the top row.
+        let cur_row = self.view_row_of_line(caret).unwrap_or(self.top_row);
+        let new_row = (cur_row as i64 + delta).clamp(0, total as i64 - 1) as u64;
+        let Some(ln) = self.row_to_line(new_row) else { return };
+        if self.sel_anchor.is_none() && self.sel_portion.is_none() {
+            self.sel_anchor = Some(caret.max(1));
+        }
+        self.sel_extend(ln);
+        let visible = visible.max(1);
+        if new_row < self.top_row {
+            self.top_row = new_row;
+            self.doc.stick_bottom = false;
+        } else if new_row >= self.top_row + visible {
+            self.top_row = new_row + 1 - visible;
+        }
     }
 
     /// Ctrl+klik: toggle satu baris ke/dari himpunan multi-seleksi.

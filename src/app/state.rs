@@ -83,6 +83,13 @@ pub struct AsisLogApp {
     pub(crate) last_session_save: Instant,
     /// Zoom UI (1.0 normal). Diterapkan ke text style + tinggi baris.
     pub(crate) zoom: f32,
+    /// Ukuran font teks log (pt pada zoom 100%, 8-32). Terpisah dari zoom
+    /// UI: Ctrl+wheel di atas log / menu Tampilan > Ukuran font log.
+    pub(crate) log_font: f32,
+    /// Panel hasil diciutkan ke header (lengket antar pencarian).
+    pub(crate) results_min: bool,
+    /// Panel hasil disembunyikan penuh (chip di bilah status menampilkannya).
+    pub(crate) results_hidden: bool,
     /// Jendela scratchpad + isi + pesan.
     /// Scratchpad window: text + last tool message.
     pub(crate) scratch: Scratchpad,
@@ -221,8 +228,9 @@ impl AsisLogApp {
             .map(Tema::from_key)
             .unwrap_or_default();
         let zoom = cfg.zoom.clamp(0.7, 1.8);
+        let log_font = Self::norm_log_font(cfg.log_font);
         if zoom.is_finite() {
-            Self::apply_zoom(&cc.egui_ctx, zoom);
+            Self::apply_zoom(&cc.egui_ctx, zoom, log_font);
         } else {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
         }
@@ -276,6 +284,9 @@ impl AsisLogApp {
             scut_compiled: crate::app::shortcuts::compile_all(&cfg.shortcuts),
             scut_recording: None,
             zoom,
+            log_font,
+            results_min: cfg.results_min,
+            results_hidden: cfg.results_hidden,
             scratch: Scratchpad {
                 open: false,
                 text: cfg.scratch.clone(),
@@ -406,13 +417,14 @@ impl AsisLogApp {
     }
 
     /// Terapkan zoom ke text style egui (visuals milik tema, tak disentuh).
-    pub(crate) fn apply_zoom(ctx: &egui::Context, zoom: f32) {
+    /// `log_font` = monospace (log text) size at 100% zoom.
+    pub(crate) fn apply_zoom(ctx: &egui::Context, zoom: f32, log_font: f32) {
         let z = zoom.clamp(0.7, 1.8);
         let mut style = (*ctx.global_style()).clone();
         let px = |base: f32| base * z;
         style.text_styles.insert(
             egui::TextStyle::Monospace,
-            egui::FontId::new(px(14.0), egui::FontFamily::Monospace),
+            egui::FontId::new(px(Self::norm_log_font(log_font)), egui::FontFamily::Monospace),
         );
         style.text_styles.insert(
             egui::TextStyle::Body,
@@ -435,12 +447,70 @@ impl AsisLogApp {
 
     /// Tinggi baris viewport mengikuti zoom dan line-height proporsional (C-B3).
     pub(crate) fn row_h(&self) -> f32 {
-        (14.0 * self.zoom * 1.45).round().max(16.0)
+        (self.log_font * self.zoom * 1.45).round().max(12.0)
+    }
+
+    pub(crate) const LOG_FONT_MIN: f32 = 8.0;
+    pub(crate) const LOG_FONT_MAX: f32 = 32.0;
+    pub(crate) const LOG_FONT_DEFAULT: f32 = 14.0;
+
+    /// Clamp a stored/requested log font size (0 / NaN = default).
+    pub(crate) fn norm_log_font(v: f32) -> f32 {
+        if v.is_finite() && v > 0.0 {
+            v.round().clamp(Self::LOG_FONT_MIN, Self::LOG_FONT_MAX)
+        } else {
+            Self::LOG_FONT_DEFAULT
+        }
+    }
+
+    /// Set the log text font size (menu, palette, Ctrl+wheel).
+    pub(crate) fn set_log_font(&mut self, ctx: &egui::Context, next: f32) {
+        let v = Self::norm_log_font(next);
+        if v == self.log_font {
+            return;
+        }
+        self.log_font = v;
+        Self::apply_zoom(ctx, self.zoom, self.log_font);
+        // Wrapped row heights depend on the font: re-measure.
+        for t in &mut self.tabs {
+            t.wrap_rows_cache.clear();
+        }
+        self.cfg_dirty = true;
+        let msg = self.lang.f1("Ukuran font log: {} pt", v as u32);
+        self.notify(msg);
+    }
+
+    /// Short feedback line: the open tab's status bar (where the user
+    /// looks), or the global line when no file is open.
+    pub(crate) fn notify(&mut self, msg: String) {
+        match self.tabs.get_mut(self.current) {
+            Some(t) => t.doc.status = msg,
+            None => self.global_status = msg,
+        }
+    }
+
+    /// Ctrl+J / menu / status chip: hide or show the results panel.
+    /// Showing it also un-minimizes it (the user asked to SEE results).
+    pub(crate) fn toggle_results_hidden(&mut self) {
+        self.results_hidden = !self.results_hidden;
+        if !self.results_hidden {
+            self.results_min = false;
+            if let Some(t) = self.tabs.get_mut(self.current) {
+                t.results_collapsed = false;
+            }
+        }
+        self.cfg_dirty = true;
+        let msg = if self.results_hidden {
+            self.lang.tr("Panel hasil disembunyikan (Ctrl+J untuk menampilkan).").to_string()
+        } else {
+            self.lang.tr("Panel hasil ditampilkan.").to_string()
+        };
+        self.notify(msg);
     }
 
     pub(crate) fn bump_zoom(&mut self, ctx: &egui::Context, next: f32) {
         self.zoom = next.clamp(0.7, 1.8);
-        Self::apply_zoom(ctx, self.zoom);
+        Self::apply_zoom(ctx, self.zoom, self.log_font);
         self.cfg_dirty = true;
         self.global_status = format!("Zoom {}%.", (self.zoom * 100.0).round() as u32);
     }
@@ -497,6 +567,9 @@ impl AsisLogApp {
             favorites: self.favorites.clone(),
             history: self.history.clone(),
             zoom: self.zoom,
+            log_font: self.log_font,
+            results_min: self.results_min,
+            results_hidden: self.results_hidden,
             scratch,
             zen_mode: self.zen_mode,
             split_view: self.split_view,

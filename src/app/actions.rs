@@ -148,6 +148,7 @@ impl AsisLogApp {
         let go_zoom_in = self.scut_pressed(ctx, "zoom_in", has_tab, typing, dialog_open);
         let go_zoom_out = !go_zoom_in && self.scut_pressed(ctx, "zoom_out", has_tab, typing, dialog_open);
         let go_zoom_reset = !go_zoom_in && !go_zoom_out && self.scut_pressed(ctx, "zoom_reset", has_tab, typing, dialog_open);
+        let go_results_panel = self.scut_pressed(ctx, "results_panel", has_tab, typing, dialog_open);
         // P0/P1 baru: quickfind, extend-search, close-tab, tab_N, options.
         let go_quickfind = self.scut_pressed(ctx, "quickfind", has_tab, typing, dialog_open);
         let go_ex_add = self.scut_pressed(ctx, "extend_add", has_tab, typing, dialog_open);
@@ -436,6 +437,9 @@ impl AsisLogApp {
                 self.current = (self.current + 1) % n;
                 self.session_dirty = true;
             }
+        }
+        if go_results_panel {
+            self.toggle_results_hidden();
         }
         // Zoom Ctrl+= / Ctrl+- / Ctrl+0 (jangan saat dialog terbuka).
         if go_zoom_in {

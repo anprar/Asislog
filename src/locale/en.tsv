@@ -772,3 +772,22 @@ Tampilkan semua baris (sorot hasil)	Show all lines (highlight matches)
 Tampilkan hanya baris yang cocok	Show matching lines only
 Fokus kolom Filter	Focus the Filter box
 Cakupan baris…	Line scope…
+Ukuran font log: {} pt	Log font size: {} pt
+Font log: Perbesar (+1 pt)	Log font: larger (+1 pt)
+Font log: Perkecil (-1 pt)	Log font: smaller (-1 pt)
+Font log: Reset (14 pt)	Log font: reset (14 pt)
+Tampilkan/sembunyikan panel hasil	Show/hide results panel
+Tampilkan panel hasil (Ctrl+J)	Show results panel (Ctrl+J)
+Sembunyikan	Hide
+Sembunyikan panel hasil (Ctrl+J)	Hide results panel (Ctrl+J)
+tampilkan	show
+Panel hasil disembunyikan (Ctrl+J untuk menampilkan).	Results panel hidden (Ctrl+J to show).
+Panel hasil ditampilkan.	Results panel shown.
+Ukuran font log:	Log font size:
+Perkecil font log (Ctrl+Scroll ke bawah)	Smaller log font (Ctrl+scroll down)
+Perbesar font log (Ctrl+Scroll ke atas)	Larger log font (Ctrl+scroll up)
+Kembalikan ukuran font log ke 14 pt	Reset log font size to 14 pt
+Tip: Ctrl + scroll mouse di atas log	Tip: Ctrl + mouse wheel over the log
+Panel hasil:	Results panel:
+Ciutkan ke judul saja	Collapse to header only
+Pencarian baru tidak membuka panel hasil otomatis	New searches do not auto-open the results panel

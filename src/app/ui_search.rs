@@ -437,16 +437,35 @@ impl AsisLogApp {
                         let nxt = (cur + 1).min(n - 1);
                         tab.jump_to_hit(nxt);
                     }
-                    let count_text = if tab.doc.search_in_progress {
-                        "…".to_string()
+                    let shown = if tab.search_grand_total > 0 {
+                        tab.search_grand_total
                     } else {
-                        lang.f1("{} hasil", format_count(tab.doc.hits.len() as u64))
+                        tab.doc.hits.len() as u64
                     };
-                    ui.label(count_text);
+                    if tab.doc.search_in_progress || tab.debounce_at.is_some() {
+                        // Busy indicator (was a bare "…" that read as idle).
+                        ui.spinner();
+                        let dark = ui.visuals().dark_mode;
+                        let col = if dark { egui::Color32::YELLOW } else { egui::Color32::from_rgb(150, 100, 0) };
+                        ui.colored_label(col, lang.f1("Mencari… {} hasil", format_count(shown)));
+                    } else if let Some(e) = tab.doc.search_error.clone() {
+                        ui.colored_label(egui::Color32::RED, lang.tr_status(&e));
+                    } else if !tab.search_text.trim().is_empty() {
+                        ui.label(lang.f1("{} hasil", format_count(shown)));
+                    }
                     if ui.small_button("×").on_hover_text(lang.tr("Tutup (Esc)")).clicked() {
                         close = true;
                     }
                 });
+                if tab.doc.search_in_progress && tab.search_total > 0 {
+                    let frac = (tab.search_scanned as f64 / tab.search_total as f64).clamp(0.0, 1.0) as f32;
+                    ui.add(
+                        egui::ProgressBar::new(frac)
+                            .desired_height(6.0)
+                            .text(format!("{} / {}", format_size(tab.search_scanned), format_size(tab.search_total)))
+                            .animate(true),
+                    );
+                }
             });
         if close {
             self.zen_search_open = false;

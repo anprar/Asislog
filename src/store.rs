@@ -148,6 +148,21 @@ pub struct Config {
     /// explicit-offset stamps convert into it, naive stamps are taken as it.
     #[serde(default)]
     pub ref_tz_offset_min: i32,
+    /// Log text (monospace) font size in points at 100% UI zoom
+    /// (8-32; 0 / absent = 14). Ctrl+wheel over the log / menu Tampilan.
+    #[serde(default = "default_log_font")]
+    pub log_font: f32,
+    /// Results panel minimized to its header (sticky: new searches do not
+    /// pop it open again).
+    #[serde(default)]
+    pub results_min: bool,
+    /// Results panel fully hidden (status bar chip shows it again).
+    #[serde(default)]
+    pub results_hidden: bool,
+}
+
+fn default_log_font() -> f32 {
+    14.0
 }
 
 fn default_follow_ms() -> u64 {
@@ -598,6 +613,9 @@ mod tests {
             custom_cols: Vec::new(),
             sql_history: Vec::new(),
             ref_tz_offset_min: 420,
+            log_font: 16.0,
+            results_min: true,
+            results_hidden: false,
         };
         let s = serde_json::to_string(&cfg).unwrap();
         let back: Config = serde_json::from_str(&s).unwrap();
@@ -607,6 +625,8 @@ mod tests {
         assert_eq!(back.history, cfg.history);
         assert_eq!(back.favorites, cfg.favorites);
         assert_eq!(back.zoom, 1.2);
+        assert_eq!(back.log_font, 16.0);
+        assert!(back.results_min && !back.results_hidden);
         assert_eq!(back.lang.as_deref(), Some("en"));
         assert!(back.split_view);
         assert_eq!(back.shortcuts.get("goto").map(String::as_str), Some("Alt+G"));
@@ -615,6 +635,7 @@ mod tests {
         let old = r#"{"zoom":1.0}"#;
         let old_cfg: Config = serde_json::from_str(old).unwrap();
         assert!(old_cfg.lang.is_none());
+        assert_eq!(old_cfg.log_font, 14.0);
     }
 
     #[test]

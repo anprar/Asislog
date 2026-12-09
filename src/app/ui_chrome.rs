@@ -201,6 +201,37 @@ impl AsisLogApp {
                             });
                         }
                     }
+                    // Search busy indicator in full screen (the search row
+                    // is hidden here, so this is the only visible cue).
+                    if !self.tabs.is_empty() {
+                        let cur_idx = self.current.min(self.tabs.len() - 1);
+                        let t = &self.tabs[cur_idx];
+                        if t.doc.search_in_progress || t.filter_rx.is_some() {
+                            ui.separator();
+                            ui.spinner();
+                            let dark = ui.visuals().dark_mode;
+                            let col = if dark { egui::Color32::YELLOW } else { egui::Color32::from_rgb(150, 100, 0) };
+                            let what = if t.doc.search_in_progress { lang.tr("Mencari…") } else { lang.tr("Memfilter…") };
+                            let pct = if t.doc.search_in_progress && t.search_total > 0 {
+                                format!(" {}%", (t.search_scanned.saturating_mul(100) / t.search_total).min(100))
+                            } else {
+                                String::new()
+                            };
+                            let shown = if t.search_grand_total > 0 { t.search_grand_total } else { t.doc.hits.len() as u64 };
+                            let txt = if t.doc.search_in_progress {
+                                format!("{}{} · {}", what, pct, lang.f1("{} hasil", format_count(shown)))
+                            } else {
+                                what.to_string()
+                            };
+                            if ui
+                                .add(egui::Label::new(egui::RichText::new(txt).color(col)).sense(egui::Sense::click()))
+                                .on_hover_text(lang.tr("Buka HUD pencarian melayang"))
+                                .clicked()
+                            {
+                                self.zen_search_open = true;
+                            }
+                        }
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(lang.tr("Keluar Layar Penuh (F11)")).on_hover_text(lang.tr("Kembalikan bilah kontrol lengkap (F11)")).clicked() {
                             self.zen_mode = false;
@@ -451,6 +482,50 @@ impl AsisLogApp {
                             self.apply_fonts(ctx);
                             self.cfg_dirty = true;
                         }
+                    }
+                    ui.separator();
+                    // Ukuran font teks log (terpisah dari zoom UI Ctrl+=/-).
+                    ui.label(lang.tr("Ukuran font log:"));
+                    let mut font_to: Option<f32> = None;
+                    ui.horizontal(|ui| {
+                        if ui.small_button(" − ").on_hover_text(lang.tr("Perkecil font log (Ctrl+Scroll ke bawah)")).clicked() {
+                            font_to = Some(self.log_font - 1.0);
+                        }
+                        let mut v = self.log_font;
+                        let r = ui.add(
+                            egui::DragValue::new(&mut v)
+                                .range(Self::LOG_FONT_MIN..=Self::LOG_FONT_MAX)
+                                .speed(0.2)
+                                .suffix(" pt"),
+                        );
+                        if r.changed() {
+                            font_to = Some(v);
+                        }
+                        if ui.small_button(" + ").on_hover_text(lang.tr("Perbesar font log (Ctrl+Scroll ke atas)")).clicked() {
+                            font_to = Some(self.log_font + 1.0);
+                        }
+                        if ui.small_button(lang.tr("Reset")).on_hover_text(lang.tr("Kembalikan ukuran font log ke 14 pt")).clicked() {
+                            font_to = Some(Self::LOG_FONT_DEFAULT);
+                        }
+                    });
+                    ui.weak(lang.tr("Tip: Ctrl + scroll mouse di atas log"));
+                    if let Some(v) = font_to {
+                        self.set_log_font(ctx, v);
+                    }
+                    ui.separator();
+                    ui.label(lang.tr("Panel hasil:"));
+                    let mut hidden = self.results_hidden;
+                    if ui.checkbox(&mut hidden, lang.tr("Sembunyikan panel hasil (Ctrl+J)")).changed() {
+                        self.toggle_results_hidden();
+                    }
+                    let mut min = self.results_min;
+                    if ui
+                        .add_enabled(!self.results_hidden, egui::Checkbox::new(&mut min, lang.tr("Ciutkan ke judul saja")))
+                        .on_hover_text(lang.tr("Pencarian baru tidak membuka panel hasil otomatis"))
+                        .changed()
+                    {
+                        self.results_min = min;
+                        self.cfg_dirty = true;
                     }
                     ui.separator();
                     ui.label(lang.tr("Font UI:"));

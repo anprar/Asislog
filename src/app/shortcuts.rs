@@ -72,6 +72,7 @@ pub const SHORTCUTS: &[ShortcutDef] = &[
     ShortcutDef { id: "zoom_in", label_id: "Zoom UI", key: egui::Key::Equals, req_ctrl: true, req_shift: false, req_alt: false, extra_ctrl: false, extra_shift: false, extra_alt: false, needs_tab: false, allow_typing: true, allow_dialog: false },
     ShortcutDef { id: "zoom_out", label_id: "Perkecil", key: egui::Key::Minus, req_ctrl: true, req_shift: false, req_alt: false, extra_ctrl: false, extra_shift: false, extra_alt: false, needs_tab: false, allow_typing: true, allow_dialog: false },
     ShortcutDef { id: "zoom_reset", label_id: "Reset zoom", key: egui::Key::Num0, req_ctrl: true, req_shift: false, req_alt: false, extra_ctrl: false, extra_shift: false, extra_alt: false, needs_tab: false, allow_typing: true, allow_dialog: false },
+    ShortcutDef { id: "results_panel", label_id: "Tampilkan/sembunyikan panel hasil", key: egui::Key::J, req_ctrl: true, req_shift: false, req_alt: false, extra_ctrl: false, extra_shift: false, extra_alt: false, needs_tab: false, allow_typing: true, allow_dialog: false },
     ShortcutDef { id: "split", label_id: "Panel belah (dual-pane hasil)", key: egui::Key::S, req_ctrl: true, req_shift: true, req_alt: false, extra_ctrl: false, extra_shift: false, extra_alt: false, needs_tab: false, allow_typing: true, allow_dialog: true },
     // P0/P1 additions: quickfind, extend-search, wrap, select-all, tabs,
     // close-tab, options, open-folder.
